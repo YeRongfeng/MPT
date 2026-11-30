@@ -55,11 +55,18 @@ def solve_mgda_active_set(
     *,
     feasibility_tol: float = 1e-8,
     degeneracy_tol: float = 1e-14,
+    active_objectives=None,
 ) -> dict[str, Any]:
     """Solve the three-objective MGDA simplex problem by active sets."""
     gram = _as_square_symmetric_gram(gram)
     if feasibility_tol <= 0.0 or degeneracy_tol <= 0.0:
         raise ValueError("MGDA tolerances must be positive")
+    allowed = set(range(3)) if active_objectives is None else set(active_objectives)
+    if not allowed.issubset(range(3)):
+        raise ValueError('Active MGDA objective indices must be 0, 1 or 2')
+    if not allowed:
+        return {'alpha': torch.zeros(3, dtype=torch.float64), 'objective': 0.,
+                'label': 'no_responsive_violations', 'support': (), 'candidate_count': 0, 'candidates': []}
 
     candidates = []
     ones = torch.ones(3, dtype=torch.float64)
@@ -127,6 +134,7 @@ def solve_mgda_active_set(
         if candidate is not None:
             candidates.append(candidate)
 
+    candidates = [candidate for candidate in candidates if set(candidate['support']).issubset(allowed)]
     if not candidates:
         raise FloatingPointError(
             "MGDA active-set enumeration produced no feasible candidate"

@@ -1,0 +1,27 @@
+<launch>
+  <arg name="runtime_root" default="$(find mpt_path_planner)/../../.." />
+  <arg name="checkpoint" />
+  <arg name="python" default="python3" />
+  <arg name="device" default="cpu" />
+  <arg name="num_candidates" default="16" />
+  <arg name="curvature_limit" default="1.6" />
+  <arg name="update_topic" default="/uav/terrain_updates" />
+  <arg name="map_topic" default="/full_grid_map" />
+  <arg name="publish_rate" default="2.0" />
+  <include file="$(find mpt_path_planner)/launch/terrain_receiver.launch">
+    <arg name="runtime_root" value="$(arg runtime_root)" />
+    <arg name="python" value="$(arg python)" />
+    <arg name="update_topic" value="$(arg update_topic)" />
+    <arg name="map_topic" value="$(arg map_topic)" />
+    <arg name="publish_rate" value="$(arg publish_rate)" />
+  </include>
+  <include file="$(find mpt_path_planner)/launch/inference.launch">
+    <arg name="runtime_root" value="$(arg runtime_root)" />
+    <arg name="checkpoint" value="$(arg checkpoint)" />
+    <arg name="python" value="$(arg python)" />
+    <arg name="device" value="$(arg device)" />
+    <arg name="num_candidates" value="$(arg num_candidates)" />
+    <arg name="curvature_limit" value="$(arg curvature_limit)" />
+    <arg name="map_topic" value="$(arg map_topic)" />
+  </include>
+</launch>

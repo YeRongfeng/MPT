@@ -2,7 +2,7 @@
 
 Continuous points use
 
-    p_c = R(-theta) (p - start_xy),
+    p_c = R(-theta) (p - midpoint(start_xy, goal_xy)),
     theta = atan2(goal_y - start_y, goal_x - start_x).
 
 Raster maps require resampling, so their equivariance is approximate.  The
@@ -64,7 +64,7 @@ def task_frame(start_pose: torch.Tensor, goal_pose: torch.Tensor) -> TaskFrame:
     if torch.any(distance <= torch.finfo(delta.dtype).eps):
         raise ValueError("Canonicalization is undefined for coincident endpoints")
     return TaskFrame(
-        origin=start_pose[..., :2],
+        origin=0.5 * (start_pose[..., :2] + goal_pose[..., :2]),
         theta=torch.atan2(delta[..., 1], delta[..., 0]),
     )
 
@@ -251,8 +251,11 @@ def _pixel_centers(
     xmin, xmax, ymin, ymax = bounds
     if not xmin < xmax or not ymin < ymax:
         raise ValueError(f"Invalid bounds: {bounds}")
-    xs = torch.linspace(xmin, xmax, width, device=device, dtype=dtype)
-    ys = torch.linspace(ymin, ymax, height, device=device, dtype=dtype)
+    # Bounds describe cell edges throughout MPT.  Samples live at cell centers.
+    x_resolution = (xmax - xmin) / float(width)
+    y_resolution = (ymax - ymin) / float(height)
+    xs = xmin + (torch.arange(width, device=device, dtype=dtype) + 0.5) * x_resolution
+    ys = ymin + (torch.arange(height, device=device, dtype=dtype) + 0.5) * y_resolution
     return xs, ys
 
 
@@ -273,8 +276,8 @@ def canonicalize_map(
     Args:
         map_tensor: ``(C,H,W)`` or ``(B,C,H,W)``.
         start_pose, goal_pose: ``(3,)`` or ``(B,3)`` global poses.
-        source_bounds: physical coordinates of first/last pixel centers.
-        output_bounds: canonical coordinates of first/last output centers.
+        source_bounds: physical coordinates of the outer raster edges.
+        output_bounds: canonical coordinates of the outer output raster edges.
         output_size: output ``(H,W)``; defaults to input size.
         normal_channels: indices ``(nx,ny,nz)``.  Set to ``None`` for scalar
             fields such as elevation or a validity grid.  ``nz`` is sampled
@@ -336,26 +339,38 @@ def canonicalize_map(
     ) + frame.origin[:, None, None, :]
 
     xmin, xmax, ymin, ymax = source_bounds
-    grid_x = 2.0 * (global_xy[..., 0] - xmin) / (xmax - xmin) - 1.0
-    grid_y = 2.0 * (global_xy[..., 1] - ymin) / (ymax - ymin) - 1.0
+    source_dx = (xmax - xmin) / float(in_w)
+    source_dy = (ymax - ymin) / float(in_h)
+    x_first, x_last = xmin + 0.5 * source_dx, xmax - 0.5 * source_dx
+    y_first, y_last = ymin + 0.5 * source_dy, ymax - 0.5 * source_dy
+    grid_x = 2.0 * (global_xy[..., 0] - x_first) / (x_last - x_first) - 1.0
+    grid_y = 2.0 * (global_xy[..., 1] - y_first) / (y_last - y_first) - 1.0
     grid = torch.stack((grid_x, grid_y), dim=-1)
     sampled = F.grid_sample(
         values,
         grid,
         mode=mode,
-        padding_mode="zeros",
+        # The outer half-cell belongs to the edge raster cell.  Values outside
+        # the physical support are discarded by ``valid`` below.
+        padding_mode="border",
         align_corners=True,
     )
-    validity_source = torch.ones(
-        (batch, 1, in_h, in_w), device=values.device, dtype=values.dtype
-    )
-    valid = F.grid_sample(
-        validity_source,
-        grid,
-        mode="bilinear",
-        padding_mode="zeros",
-        align_corners=True,
-    ).clamp_(0.0, 1.0)
+    output_dx = (output_bounds[1] - output_bounds[0]) / float(out_w)
+    output_dy = (output_bounds[3] - output_bounds[2]) / float(out_h)
+    cos_abs = torch.cos(frame.theta).abs()[:, None, None]
+    sin_abs = torch.sin(frame.theta).abs()[:, None, None]
+    margin_x = 0.5 * (output_dx * cos_abs + output_dy * sin_abs)
+    margin_y = 0.5 * (output_dx * sin_abs + output_dy * cos_abs)
+    # A raster cell is supported when its rotated footprint intersects the
+    # physical source rectangle.  Exact physical boundary enforcement remains
+    # in the continuous box constraint, so this mask must not shrink the map by
+    # half a pixel merely because a cell center lies just outside the edge.
+    valid = (
+        (global_xy[..., 0] >= xmin - margin_x)
+        & (global_xy[..., 0] <= xmax + margin_x)
+        & (global_xy[..., 1] >= ymin - margin_y)
+        & (global_xy[..., 1] <= ymax + margin_y)
+    ).to(dtype=values.dtype).unsqueeze(1)
 
     if normal_channels is not None:
         nx_index, ny_index, nz_index = normal_channels
@@ -413,19 +428,19 @@ def transform_map_se2(
         )
     inverse_angle = -angle_b
     inverse_origin = -_rotate_xy(translation_b, inverse_angle)
+    direction = torch.stack(
+        (torch.cos(inverse_angle), torch.sin(inverse_angle)), dim=1
+    )
     synthetic_start = torch.cat(
         (
-            inverse_origin,
+            inverse_origin - 0.5 * direction,
             torch.zeros(batch, 1, device=values.device, dtype=values.dtype),
         ),
         dim=1,
     )
-    direction = torch.stack(
-        (torch.cos(inverse_angle), torch.sin(inverse_angle)), dim=1
-    )
     synthetic_goal = torch.cat(
         (
-            inverse_origin + direction,
+            inverse_origin + 0.5 * direction,
             torch.zeros(batch, 1, device=values.device, dtype=values.dtype),
         ),
         dim=1,

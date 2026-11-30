@@ -14,6 +14,7 @@ import json
 import hashlib
 import math
 import os
+import pickle
 import random
 from collections import Counter
 from dataclasses import asdict, dataclass
@@ -32,7 +33,12 @@ from torch.utils.data import (
 from tqdm import tqdm
 
 from dataLoader_dit import (
+    CANONICALIZATION_SEMANTICS,
+    CANONICAL_SAMPLE_POLICY_SEMANTICS,
+    CANONICAL_MASK_COMPOSITION_SEMANTICS,
+    CANONICAL_OUTPUT_BOUNDS,
     MASK_GENERATION_SEMANTICS,
+    FOREST_MASK_GENERATION_SEMANTICS,
     STAGE2_MASK_GENERATION_SEMANTICS,
     MASK_INPUT_SEMANTICS,
     MASK_NOISE_STD,
@@ -60,13 +66,24 @@ from grad_optimizer import (
     trajectory_validity_metrics,
 )
 from map_config import (
+    CANONICAL_HALF_EXTENT,
+    CANONICAL_MAP_CONFIG,
     DENSE_TRAJECTORY_POINTS,
     MAP_CONFIG,
     MAP_HALF_EXTENT,
     SAFETY_COST_CONFIG,
     discover_environments,
 )
+from geometry.canonicalization import (
+    canonicalize_residual,
+    decanonicalize_residual,
+    decanonicalize_trajectory,
+)
 from mgda_utils import solve_mgda_active_set
+from geometry.constrained_training import (
+    RejectedTarget, collate_admitted_targets, target_contract, CONSTRAINED_TARGET_VERSIONS,
+    TARGET_SEMANTICS as CONSTRAINED_TARGET_SEMANTICS,
+)
 
 # Stage 1 示范路径采用规范参数化、一阶边界约束和确定性平滑候选拟合。
 # token 与 target 构造绑定；拟合规则改变时必须阻止旧 checkpoint 续训。
@@ -202,6 +219,7 @@ def _log_stage1_update_metrics(
             "loss": {
                 "train_step": loss,
                 "flow_step": terms.get("flow"),
+                "raw_flow_mse_step": terms.get("raw_flow_mse"),
                 "endpoint_step": terms.get("endpoint"),
                 "curvature_aux_step": terms.get("curvature_aux"),
                 "curvature_total_step": terms.get("curvature_weighted"),
@@ -211,6 +229,7 @@ def _log_stage1_update_metrics(
                 "learning_rate_step": learning_rate,
             },
         },
+
         global_update,
     )
 
@@ -241,8 +260,10 @@ def default_model_args():
         "d_model": 512,
         "d_inner": 1024,
         "dropout": 0.1,
-        "coordinate_scale": MAP_HALF_EXTENT,
+        "coordinate_scale": CANONICAL_HALF_EXTENT,
         "map_channels": 4,
+        "map_norm": "batch",
+        "location_raw_map": False,
         "use_radial_output": False,
     }
 
@@ -308,6 +329,8 @@ def make_partial_dataset(
     dynamic_mask_noise=None,
     expected_environment_count=MAP_CONFIG.expected_environments,
     compute_stability_if_missing=False,
+    data_protocol="legacy",
+    constrained_target_cache=None,
 ):
     """创建部分观测数据集。
 
@@ -337,7 +360,7 @@ def make_partial_dataset(
         envs,
         split_folder,
         compute_stability_map=compute_stability_map,
-        use_precomputed_stability=compute_stability_map,
+        use_precomputed_stability=(compute_stability_map or constrained_target_cache is not None),
         compute_stability_if_missing=compute_stability_if_missing,
         partial_observation=True,
         include_mask=True,
@@ -353,6 +376,8 @@ def make_partial_dataset(
         mask_source=mask_source,
         vehicle_radius_meters=vehicle_radius_meters,
         encode_path_coordinates=True,
+        data_protocol=data_protocol,
+        constrained_target_cache=constrained_target_cache,
     )
     return dataset, envs
 
@@ -423,11 +448,61 @@ def stage1_environment_selection(args):
     )
 
 
-def stage2_environment_selection(args):
+def _stage2_split_source_provenance(train_root, val_root, train, validation):
+    """Resolve physical crops; a shared raw tile does not imply shared terrain."""
+    sources = {}
+    crops = {}
+    for split, root, names in (("train",train_root,train),("val",val_root,validation)):
+        tiles = set()
+        crops[split] = []
+        for name in names:
+            with (root/name/"map.p").open("rb") as stream:
+                data = pickle.load(stream)
+            sample = (data.get("crop") or {}).get("mother_map_sample") or {}
+            source = sample.get("source_file")
+            if not source or data.get("dataset_phase") != split:
+                raise ValueError("Stored Stage-1 environment split is not disjoint: missing independent source provenance")
+            tiles.add(str(Path(source).resolve()))
+            crops[split].append((str(Path(source).resolve()), sample))
+        sources[split] = sorted(tiles)
+    shared = sorted(set(sources["train"]) & set(sources["val"]))
+    if not shared:
+        return {"independent_source_tiles": sources}
+
+    # A square patch is contained in a circle of radius side/sqrt(2), at any
+    # crop yaw. Positive circle clearance proves the physical patches disjoint.
+    clearances = []
+    for train_source, train_crop in crops["train"]:
+        for val_source, val_crop in crops["val"]:
+            if train_source != val_source:
+                continue
+            centers = [crop.get("source_center_xy") for crop in (train_crop, val_crop)]
+            sizes = [crop.get("patch_size_m") for crop in (train_crop, val_crop)]
+            if (any(center is None or len(center) != 2 for center in centers)
+                    or any(size is None for size in sizes)):
+                raise ValueError("Stored Stage-1 environment split is not disjoint: train/val share raw source tiles without crop provenance")
+            geometry_values = [float(x) for center in centers for x in center] + [float(x) for x in sizes]
+            if not all(math.isfinite(x) for x in geometry_values) or min(sizes) <= 0:
+                raise ValueError("Shared source tile has invalid crop geometry")
+            clearance = math.dist(*centers) - sum(sizes) / math.sqrt(2.0)
+            if clearance <= 0:
+                raise ValueError("Stored Stage-1 environment split is not disjoint: shared-source crop separation is not established")
+            clearances.append(clearance)
+    return {
+        "source_tiles": sources,
+        "shared_source_tiles": shared,
+        "physical_crop_disjoint": True,
+        "shared_source_crop_pairs_checked": len(clearances),
+        "minimum_shared_source_crop_clearance_lower_bound_m": min(clearances),
+        "evidence_label": "validation_same_source_disjoint_crops_not_strict_ood",
+    }
+
+
+def stage2_environment_selection(args, checkpoint=None):
     """Freeze full train-root and independent validation-root environments."""
     train_available = discover_environments(
         Path(args.dataFolder) / "train",
-        expected_count=MAP_CONFIG.expected_environments,
+        expected_count=None,
     )
     validation_data = Path(
         getattr(args, "stage2_validation_data", "data/dataset1_val")
@@ -439,6 +514,62 @@ def stage2_environment_selection(args):
         validation_data / validation_split,
         expected_count=None,
     )
+
+    stage1_split = (checkpoint or {}).get("stage1_environment_split")
+    same_data_root = (
+        Path(args.dataFolder).resolve() == validation_data.resolve()
+    )
+    if stage1_split is not None and same_data_root and validation_split == "val":
+        train = [str(name) for name in stage1_split.get("train", [])]
+        validation = [
+            str(name) for name in stage1_split.get("validation", [])
+        ]
+        if len(train) != len(set(train)) or len(validation) != len(set(validation)):
+            raise ValueError("Stored Stage-1 environment split contains duplicates")
+        source_provenance = {}
+        if set(train) & set(validation):
+            source_provenance = _stage2_split_source_provenance(
+                Path(args.dataFolder)/"train",validation_data/validation_split,
+                train,validation,
+            )
+        if len(train) != int(args.stage2_train_environments):
+            raise ValueError(
+                "Stage-2 train count differs from the inherited Stage-1 split: "
+                f"requested={args.stage2_train_environments}, stored={len(train)}"
+            )
+        if len(validation) != int(args.stage2_validation_environments):
+            raise ValueError(
+                "Stage-2 validation count differs from the inherited Stage-1 split: "
+                f"requested={args.stage2_validation_environments}, "
+                f"stored={len(validation)}"
+            )
+        missing_train = sorted(set(train) - set(train_available))
+        missing_validation = sorted(
+            set(validation) - set(validation_available)
+        )
+        if missing_train or missing_validation:
+            raise ValueError(
+                "Inherited Stage-1 environments are absent from the Stage-2 roots: "
+                f"train={missing_train}, validation={missing_validation}"
+            )
+        return {
+            "semantic_version": "stage2_inherited_stage1_environment_split_v1",
+            "seed": stage1_split.get("seed"),
+            "source_stage1_split_semantic_version": stage1_split.get(
+                "semantic_version"
+            ),
+            "train_data_root": str(Path(args.dataFolder).resolve()),
+            "train_split": "train",
+            "validation_data_root": str(validation_data.resolve()),
+            "validation_split": validation_split,
+            "train": train,
+            "validation": validation,
+            "unused": sorted(set(train_available) - set(train)),
+            "validation_unused": sorted(
+                set(validation_available) - set(validation)
+            ),
+            **source_provenance,
+        }
 
     def order_key(stream, environment):
         payload = (
@@ -518,15 +649,17 @@ def save_checkpoint(path, model, model_args, **metadata):
         {
             "model_state_dict": model.state_dict(),
             "model_args": model_args,
+            "safety_cost_config": SAFETY_COST_CONFIG.to_dict(),
             **metadata,
         },
         path,
     )
 
 
-def load_model(checkpoint_path, device):
-    """只加载与当前 44D 表示语义完全一致的 checkpoint。"""
+def load_model(checkpoint_path, device, *, data_protocol="legacy"):
+    """Load matching 44-D and data semantics; legacy evaluators reject Scout."""
     checkpoint = torch.load(checkpoint_path, map_location=device)
+    _require_stage1_data_contract(checkpoint, data_protocol)
     actual = checkpoint.get("representation_semantic_version")
     if actual != REPRESENTATION_SEMANTIC_VERSION:
         raise ValueError(
@@ -564,15 +697,62 @@ def _require_current_mask_semantics(checkpoint):
         )
 
 
-def _require_demo_target_semantics(checkpoint):
+def _require_canonicalization_semantics(checkpoint):
+    """Old physical-frame checkpoints cannot resume canonical training."""
+    expected = {
+        "canonicalization_semantics": CANONICALIZATION_SEMANTICS,
+        "canonical_output_bounds": list(CANONICAL_OUTPUT_BOUNDS),
+        "canonical_output_shape": list(CANONICAL_MAP_CONFIG.map_shape),
+        "canonical_resolution": float(CANONICAL_MAP_CONFIG.resolution),
+        "mask_composition_semantics": CANONICAL_MASK_COMPOSITION_SEMANTICS,
+        "stability_query_frame": "physical_after_decanonicalization",
+        "uav_survey_semantics": "independent_canonical_survey_with_demo_corridor_v1",
+    }
+    missing = {
+        key: value
+        for key, value in expected.items()
+        if checkpoint.get(key) != value
+    }
+    if missing:
+        raise ValueError(
+            "Checkpoint canonicalization semantics are incompatible; "
+            f"expected {expected!r}, mismatches {missing!r}."
+        )
+
+
+def _require_demo_target_semantics(checkpoint, expected=DEMO_TARGET_SEMANTICS):
     """禁止把旧的无正则示范拟合目标混入当前训练主线。"""
     actual = checkpoint.get("demo_target_semantics")
-    if actual != DEMO_TARGET_SEMANTICS:
+    if actual != expected:
         raise ValueError(
             "Checkpoint 的示范 B 样条目标语义与当前实现不兼容："
-            f"期望 {DEMO_TARGET_SEMANTICS!r}，实际 {actual!r}。"
-            "示范拟合规则已改变，请从头重新训练 Stage 1。"
+            f"期望 {expected!r}，实际 {actual!r}。"
+            "续训要求使用相同的示范拟合规则。"
         )
+
+
+def _require_constrained_target_contract(checkpoint, *, initializing):
+    # The target versions share a decoder, so their model weights can initialize a new run.
+    # Optimizer continuation still requires the exact current supervision.
+    version = CONSTRAINED_TARGET_SEMANTICS
+    recorded = checkpoint.get('demo_target_semantics')
+    if initializing and recorded in CONSTRAINED_TARGET_VERSIONS:
+        version = recorded
+    _require_demo_target_semantics(checkpoint, expected=version)
+    if checkpoint.get('training_data_contract') != dict(target_contract(), semantic_version=version):
+        raise ValueError('Stage-1 constrained target contract differs from current configuration')
+
+
+def _require_stage2_initial_target_semantics(checkpoint, expected=DEMO_TARGET_SEMANTICS):
+    """Endpoint Stage 2 accepts supported Stage-1 target constructors.
+
+    These constructors share a trajectory decoder. Stage 2 supervises generated
+    geometry. Stage-1 optimizer continuation requires the current target version.
+    """
+    if expected == DEMO_TARGET_SEMANTICS and checkpoint.get('demo_target_semantics') in CONSTRAINED_TARGET_VERSIONS:
+        _require_constrained_target_contract(checkpoint, initializing=True)
+        return
+    _require_demo_target_semantics(checkpoint, expected=expected)
 
 
 def _require_mask_configuration(checkpoint, args, *, p_mask=None):
@@ -581,6 +761,8 @@ def _require_mask_configuration(checkpoint, args, *, p_mask=None):
     stored_probability = checkpoint.get("p_mask")
     stored_radius = checkpoint.get("vehicle_radius_meters")
     expected_probability = args.p_mask if p_mask is None else p_mask
+    if checkpoint.get("mask_source", "uav") != getattr(args, "mask_source", "uav"):
+        raise ValueError("Checkpoint mask_source differs from the requested distribution")
     if (
         stored_seed != args.mask_seed
         or stored_probability is None
@@ -596,25 +778,49 @@ def _require_mask_configuration(checkpoint, args, *, p_mask=None):
         )
 
 
-def _require_privileged_cost_semantics(checkpoint):
+def _require_privileged_cost_semantics(checkpoint, expected=PRIVILEGED_COST_SEMANTICS):
     """Stage 2 resume 不允许混用旧距离场、稠密点数或接受标准。"""
     actual = checkpoint.get("privileged_cost_semantics")
-    if actual != PRIVILEGED_COST_SEMANTICS:
+    if actual != expected:
         raise ValueError(
             "Stage 2 checkpoint 的特权 cost 语义已过期："
-            f"期望 {PRIVILEGED_COST_SEMANTICS!r}，实际 {actual!r}。"
+            f"期望 {expected!r}，实际 {actual!r}。"
             "请从新的 Stage 1 checkpoint 重新启动 Stage 2。"
         )
 
 
-def _require_stage2_mask_generation_semantics(checkpoint):
-    """避免旧 replay 用新算法重建出不同的 Stage 2 mask。"""
+def _mask_generation_semantics(mask_source, *, stage2=False):
+    if mask_source == "uav_forest":
+        return FOREST_MASK_GENERATION_SEMANTICS
+    if mask_source == "uav":
+        return STAGE2_MASK_GENERATION_SEMANTICS if stage2 else MASK_GENERATION_SEMANTICS
+    if mask_source == "legacy":
+        return "legacy_ellipse_local_intervention_endpoint_yaw_v6" if stage2 else "legacy_informed_demo_ellipse_v1"
+    raise ValueError(f"Unknown mask_source: {mask_source!r}")
+
+
+def _mask_distribution(mask_source, *, stage2=False):
+    if stage2:
+        return {
+            "uav": "resampled_each_round_local_intervention_with_bounded_demo_blockage_and_endpoint_yaw_corridors",
+            "uav_forest": "resampled_each_round_forest_v2_with_configuration_space_connectivity",
+            "legacy": "resampled_each_round_legacy_ellipse_local_intervention",
+        }[mask_source]
+    return {
+        "uav": "continuous_uav_footprint_observation_with_circular_obstacles",
+        "uav_forest": "independent_uav_observation_with_forest_v2_obstacles",
+        "legacy": "incomplete_observation_outside_informed_demo_ellipse",
+    }[mask_source]
+
+
+def _require_stage2_mask_generation_semantics(checkpoint, mask_source=None):
+    """Replay/resume must reconstruct the same versioned obstacle distribution."""
+    source = checkpoint.get("mask_source", "uav") if mask_source is None else mask_source
+    expected = _mask_generation_semantics(source, stage2=True)
     actual = checkpoint.get("mask_generation_semantics")
-    if actual != STAGE2_MASK_GENERATION_SEMANTICS:
+    if actual != expected:
         raise ValueError(
-            "Stage 2 checkpoint 的 mask 生成语义已过期："
-            f"期望 {STAGE2_MASK_GENERATION_SEMANTICS!r}，实际 {actual!r}。"
-            "局部干预 mask 规则已改变，请从 Stage 1 重新启动 Stage 2。"
+            f"Stage 2 checkpoint mask semantics mismatch: expected {expected!r}, actual {actual!r}"
         )
 
 
@@ -627,6 +833,25 @@ def _require_stage2_context_semantics(checkpoint):
             f"期望 {STAGE2_CONTEXT_SEMANTICS!r}，实际 {actual!r}。"
             "请从 Stage 1 checkpoint 重新启动 Stage 2。"
         )
+
+
+def _batch_curvature_limit(batch):
+    """Use an explicit dataset threshold, otherwise the current shared setting."""
+    if "curvature_limit" not in batch:
+        return float(SAFETY_COST_CONFIG.curvature_limit)
+    values = torch.as_tensor(batch["curvature_limit"]).flatten()
+    if not bool(torch.isfinite(values).all()) or not bool((values > 0).all()) or not bool((values == values[0]).all()):
+        raise ValueError("A training batch must have one finite positive curvature limit")
+    return float(values[0])
+
+
+def _require_stage1_data_contract(checkpoint, data_protocol):
+    if checkpoint.get("data_protocol", "legacy") != data_protocol:
+        raise ValueError("Cannot resume Stage 1 across legacy/Scout data protocols")
+    if data_protocol == "scout":
+        from geometry.scout_training import scout_stage1_training_contract
+        if checkpoint.get("training_data_contract") != scout_stage1_training_contract():
+            raise ValueError("Scout Stage-1 training data contract differs from checkpoint")
 
 
 def demonstration_target_path_coordinates(
@@ -661,7 +886,7 @@ def demonstration_target_path_coordinates(
     curvature_valid = (
         max_curvature
         <= (
-            SAFETY_COST_CONFIG.curvature_limit
+            _batch_curvature_limit(batch)
             + SAFETY_COST_CONFIG.hard_constraint_epsilon
         )
     )
@@ -679,6 +904,7 @@ def stage1_endpoint_curvature_auxiliary(
     goal_condition,
     *,
     tail_ratio=0.01,
+    curvature_limit=SAFETY_COST_CONFIG.curvature_limit,
 ):
     """Robust hard-curvature surrogate on the deployed endpoint output."""
     tail_ratio = float(tail_ratio)
@@ -690,7 +916,7 @@ def stage1_endpoint_curvature_auxiliary(
         goal_condition,
     )
     relative_excess = torch.relu(
-        audit_curvature / float(SAFETY_COST_CONFIG.curvature_limit) - 1.0
+        audit_curvature / float(curvature_limit) - 1.0
     )
     # Bounded barrier: preserve an O(1) slope near the hard boundary while
     # preventing highly curved random initial outputs from dominating Stage 1.
@@ -708,10 +934,25 @@ def stage1_endpoint_curvature_auxiliary(
     ).values.mean()
     pass_rate = (
         audit_curvature.amax(dim=1)
-        <= float(SAFETY_COST_CONFIG.curvature_limit)
+        <= float(curvature_limit)
         + float(SAFETY_COST_CONFIG.hard_constraint_epsilon)
     ).float().mean()
     return penalty, pass_rate, audit_curvature
+
+
+def _sample_flow_v2_interval(batch_size, device, generator):
+    t1, t2 = (torch.randn(2, batch_size, device=device, generator=generator) - 0.4).sigmoid().clamp_min(0.05)
+    kind = torch.rand(batch_size, device=device, generator=generator)
+    endpoint = kind < 0.25
+    anchor = (kind >= 0.25) & (kind < 0.5)
+    lo, hi = torch.minimum(t1, t2), torch.maximum(t1, t2)
+    # Clipping two draws to the floor can collapse an intended strict interval.
+    tie = lo == hi
+    hi = torch.where(tie, torch.nextafter(hi, torch.ones_like(hi)), hi)
+    lo = torch.where(tie & (lo == 1), torch.nextafter(lo, torch.zeros_like(lo)), lo)
+    t = torch.where(endpoint, 1., torch.where(anchor, t1, hi))
+    r = torch.where(endpoint, 0., torch.where(anchor, t1, lo))
+    return t, r
 
 
 def meanflow_transport_loss(
@@ -724,14 +965,21 @@ def meanflow_transport_loss(
     device,
     *,
     endpoint_probability=0.25,
+    flow_v2=False,
+    endpoint_loss_weight=0.25,
     generator=None,
     endpoint_curvature_weight=0.0,
     endpoint_curvature_tail_ratio=0.01,
+    curvature_limit=SAFETY_COST_CONFIG.curvature_limit,
+    location_weight=0.0,
+    adjacent_curvature_weight=0.0,
+    preserve_route=False,
 ):
-    """计算显式 source-target 配对的 Path MeanFlow 目标。
+    """在给定地图和起终位姿下，对配对的先验与目标路径计算 MeanFlow 损失。
 
-    ``target`` 对应 t=0，``source`` 对应 t=1。Stage 2 只调用这个监督目标，
-    不混入 privileged cost loss。
+    t=1 为先验，t=0 为目标。网络输出自由路径坐标，再由它们计算平均速度 u。
+    沿 source - target 方向得到的导数用于构造瞬时速度预测 V，与样本速度比较。
+    另在 (r,t)=(0,1) 计算单步路径回归误差。曲率辅助项由传入的权重控制。
     """
     map_input = map_input.float().to(device)
     source = model.project_zero_sum(source.float().to(device))
@@ -740,36 +988,42 @@ def meanflow_transport_loss(
         start_pose, goal_pose, model.coordinate_scale, device
     )
     batch_size = source.shape[0]
-    t1 = model.sample_timesteps(batch_size, device, generator=generator)
-    t2 = model.sample_timesteps(batch_size, device, generator=generator)
-    t = torch.maximum(t1, t2)
-    r = torch.minimum(t1, t2)
-
-    # 一部分样本直接覆盖部署点 t=1,r=0，降低单步推理误差。
-    endpoint = (
-        torch.rand(batch_size, device=device, generator=generator)
-        < endpoint_probability
-    )
-    t = torch.where(endpoint, torch.ones_like(t), t).requires_grad_(True)
-    r = torch.where(endpoint, torch.zeros_like(r), r)
+    if flow_v2:
+        t, r = _sample_flow_v2_interval(batch_size, device, generator)
+    else:
+        t1 = model.sample_timesteps(batch_size, device, generator=generator)
+        t2 = model.sample_timesteps(batch_size, device, generator=generator)
+        t = torch.maximum(t1, t2)
+        r = torch.minimum(t1, t2)
+        endpoint = torch.rand(batch_size, device=device, generator=generator) < endpoint_probability
+        t = torch.where(endpoint, torch.ones_like(t), t)
+        r = torch.where(endpoint, torch.zeros_like(r), r)
+    t.requires_grad_(True)
     target_v = model.project_zero_sum(source - target)
     z_t = model.project_zero_sum(
         (1.0 - t[:, None, None]) * target + t[:, None, None] * source
     )
 
-    params = dict(model.named_parameters())
-    buffers = dict(model.named_buffers())
+    # Endpoint training updates BN buffers before this eval-mode graph's
+    # backward. Preserve the statistics used by its forward; otherwise BN's
+    # backward silently reads the updated running variance.
+    bn_buffers = {}
+    for name, module in model.named_modules():
+        if isinstance(module, torch.nn.modules.batchnorm._BatchNorm):
+            for key, value in module.named_buffers(recurse=False):
+                bn_buffers[f"{name}.{key}" if name else key] = value.clone()
+
+    route_options = {"route_only": True} if preserve_route else {}
 
     def average_velocity(z_arg, t_arg, r_arg):
-        output = functional_call(
-            model,
-            {**params, **buffers},
-            (map_input, z_arg, t_arg, r_arg, start, goal),
-        )
+        inputs = (map_input, z_arg, t_arg, r_arg, start, goal)
+        if bn_buffers:
+            output = functional_call(model, bn_buffers, inputs, route_options)
+        else:
+            output = model(*inputs, **route_options)
         output = model.project_zero_sum(output)
-        return model.project_zero_sum(
-            (z_arg - output) / (t_arg[:, None, None] + 1e-5)
-        )
+        denominator = t_arg.clamp_min(0.05) if flow_v2 else t_arg + 1e-5
+        return model.project_zero_sum((z_arg - output) / denominator[:, None, None])
 
     was_training = model.training
     # JVP 内禁用 dropout/BN 状态更新，但保留参数梯度。
@@ -788,15 +1042,28 @@ def meanflow_transport_loss(
     finally:
         model.train(was_training)
 
-    mean_velocity = model.project_zero_sum(
+    derivative_limit = 10.0 if flow_v2 else 5.0
+    induced_velocity = model.project_zero_sum(
         velocity
-        + (t - r)[:, None, None] * derivative.detach().clamp(-5.0, 5.0)
+        + (t - r)[:, None, None] * derivative.detach().clamp(-derivative_limit, derivative_limit)
     )
-    flow_loss = (mean_velocity - target_v).square().mean()
+    squared_error = (induced_velocity - target_v).square()
+    if flow_v2:
+        per_sample_mse = squared_error.mean(dim=(1, 2))
+        adaptive_weight = (per_sample_mse.detach() + 1.0).pow(-0.75)
+        flow_loss = (adaptive_weight * per_sample_mse).mean()
+    else:
+        flow_loss = squared_error.mean()
 
     one = torch.ones(batch_size, device=device)
     zero = torch.zeros(batch_size, device=device)
-    endpoint_pred = model(map_input, source, one, zero, start, goal)
+    if location_weight:
+        endpoint_pred, features = model(map_input, source, one, zero, start, goal, return_features=True, **route_options)
+        expert_controls = model.decode_path_coordinates(target, start, goal)
+        location_loss = model.location_conditioner.expert_loss(features["location_logits"], expert_controls)
+    else:
+        endpoint_pred = model(map_input, source, one, zero, start, goal, **route_options)
+        location_loss = endpoint_pred.new_zeros(())
     endpoint_loss = (
         model.project_zero_sum(endpoint_pred) - target
     ).square().mean()
@@ -807,28 +1074,52 @@ def meanflow_transport_loss(
     if not 0.0 < tail_ratio <= 1.0:
         raise ValueError("endpoint_curvature_tail_ratio must be in (0,1]")
     if curvature_weight > 0.0:
+        audit_state = endpoint_pred
+        if preserve_route:
+            audit_state = model.terrain_decoder(model, endpoint_pred.detach(), map_input, one, start, goal)
         (
             curvature_aux,
             curvature_pass_rate,
             _,
         ) = stage1_endpoint_curvature_auxiliary(
             model,
-            endpoint_pred,
+            audit_state,
             start,
             goal,
             tail_ratio=tail_ratio,
+            curvature_limit=curvature_limit,
         )
     else:
         curvature_aux = endpoint_loss.new_zeros(())
         curvature_pass_rate = endpoint_loss.new_full((), float("nan"))
     curvature_weighted = curvature_aux * curvature_weight
-    return flow_loss + 0.25 * endpoint_loss + curvature_weighted, {
+    endpoint_weight = endpoint_loss_weight if flow_v2 else 0.25
+    loss = flow_loss + endpoint_weight * endpoint_loss + curvature_weighted + location_weight * location_loss
+    terms = {
+        "location": location_loss.detach(),
         "flow": flow_loss.detach(),
         "endpoint": endpoint_loss.detach(),
         "curvature_aux": curvature_aux.detach(),
         "curvature_weighted": curvature_weighted.detach(),
         "endpoint_curvature_pass_rate": curvature_pass_rate.detach(),
     }
+    if flow_v2:
+        terms["raw_flow_mse"] = per_sample_mse.detach().mean()
+    if adjacent_curvature_weight:
+        controls = model.decode_path_coordinates(endpoint_pred, start, goal) * model.coordinate_scale
+        if preserve_route:
+            # The proposal learns imitation continuously. The endpoint heads
+            # train on this same update, with the current proposal as their anchor.
+            proposal = controls.detach()
+            decoder = model.terrain_decoder
+            controls = decoder.end(decoder.geom(proposal))
+            motion = decoder.end.displacement_loss(proposal, controls)
+            loss = loss + adjacent_curvature_weight * motion
+            terms["end_motion"] = motion.detach()
+        adjacent = model.terrain_decoder.end.adjacent_curvature_loss(controls)
+        loss = loss + adjacent_curvature_weight * adjacent
+        terms["adjacent_curvature"] = adjacent.detach()
+    return loss, terms
 
 
 def prior_transport_loss(
@@ -837,15 +1128,21 @@ def prior_transport_loss(
     device,
     generator=None,
     *,
+    flow_v2=False,
+    endpoint_loss_weight=0.25,
     endpoint_curvature_weight=0.0,
     endpoint_curvature_tail_ratio=0.01,
+    location_weight=0.0,
+    adjacent_curvature_weight=0.0,
+    preserve_route=False,
 ):
-    """Stage 1：用全部示范监督 MeanFlow，并显式报告拟合违规。
+    """Stage 1: MeanFlow on the targets admitted by the selected loader.
 
     Curvature is a property of the fitted target, not a learnability label.
     An unresolved fit remains in the supervised data and is counted here;
-    silently deleting it would turn a representation diagnostic into a
-    target-dependent training-distribution filter.
+    The legacy loader retains unresolved fits for historical comparisons.
+    Constrained targets are explicitly filtered in DataLoader collation,
+    with attempted/admitted/rejected denominators recorded by train_stage1.
     """
     target, curvature_valid, max_curvature = demonstration_target_residual(
         model,
@@ -871,9 +1168,15 @@ def prior_transport_loss(
         target,
         device,
         endpoint_probability=0.25,
+        flow_v2=flow_v2,
+        endpoint_loss_weight=endpoint_loss_weight,
         generator=generator,
         endpoint_curvature_weight=endpoint_curvature_weight,
         endpoint_curvature_tail_ratio=endpoint_curvature_tail_ratio,
+        location_weight=location_weight,
+        adjacent_curvature_weight=adjacent_curvature_weight,
+        preserve_route=preserve_route,
+        curvature_limit=_batch_curvature_limit(batch),
     )
     terms["invalid_demo_curvature"] = invalid
     terms["skipped_demo_curvature"] = 0
@@ -908,8 +1211,8 @@ def stage1_representation_diagnostics(model, batch, device, *, seed):
     output = model(map_input, source, one, zero, start, goal)
     model.train(was_training)
 
-    physical_start = batch["start_pose"].float().to(device)
-    physical_goal = batch["goal_pose"].float().to(device)
+    canonical_start = batch["start_pose"].float().to(device)
+    canonical_goal = batch["goal_pose"].float().to(device)
     states = {
         "target": target,
         "source": source,
@@ -922,12 +1225,12 @@ def stage1_representation_diagnostics(model, batch, device, *, seed):
             state, start, goal
         )
         start_error = torch.atan2(
-            torch.sin(geometry["yaw"][:, 0] - physical_start[:, 2]),
-            torch.cos(geometry["yaw"][:, 0] - physical_start[:, 2]),
+            torch.sin(geometry["yaw"][:, 0] - canonical_start[:, 2]),
+            torch.cos(geometry["yaw"][:, 0] - canonical_start[:, 2]),
         ).abs()
         goal_error = torch.atan2(
-            torch.sin(geometry["yaw"][:, -1] - physical_goal[:, 2]),
-            torch.cos(geometry["yaw"][:, -1] - physical_goal[:, 2]),
+            torch.sin(geometry["yaw"][:, -1] - canonical_goal[:, 2]),
+            torch.cos(geometry["yaw"][:, -1] - canonical_goal[:, 2]),
         ).abs()
         yaw_error = torch.maximum(start_error, goal_error)
         if float(yaw_error.max()) > 5e-4:
@@ -938,7 +1241,7 @@ def stage1_representation_diagnostics(model, batch, device, *, seed):
         segment = geometry["position"][:, 1:] - geometry["position"][:, :-1]
         path_length = torch.linalg.vector_norm(segment, dim=-1).sum(dim=1)
         chord = torch.linalg.vector_norm(
-            physical_goal[:, :2] - physical_start[:, :2], dim=1
+            canonical_goal[:, :2] - canonical_start[:, :2], dim=1
         )
         max_curvature = geometry["curvature"].amax(dim=1)
         result[name] = {
@@ -972,12 +1275,25 @@ def mask_leakage_diagnostics(dataset, max_samples=128):
     near_rates = []
     far_rates = []
     complete = 0
-    radius_pixels = max(1, int(np.ceil(0.6 / MAP_CONFIG.resolution)))
+    admitted_count = 0
+    radius_pixels = max(
+        1, int(np.ceil(0.6 / CANONICAL_MAP_CONFIG.resolution))
+    )
     for index in indices:
         item = dataset[int(index)]
+        if isinstance(item, RejectedTarget):
+            continue
+        admitted_count += 1
         mask = item["mask"].numpy() > 0.5
-        dense = dense_demo_bspline(item["trajectory"].numpy())
-        route = rasterize_trajectory(dense, mask.shape)
+        dense = (item["dense_target_trajectory"].numpy()
+                 if "dense_target_trajectory" in item
+                 else dense_demo_bspline(item["trajectory"].numpy()))
+        route = rasterize_trajectory(
+            dense,
+            mask.shape,
+            bounds=CANONICAL_OUTPUT_BOUNDS,
+            resolution=CANONICAL_MAP_CONFIG.resolution,
+        )
         near = binary_dilation(route, iterations=radius_pixels) & ~route
         far = ~binary_dilation(route, iterations=2 * radius_pixels)
         if near.any():
@@ -988,8 +1304,9 @@ def mask_leakage_diagnostics(dataset, max_samples=128):
     near_mean = float(np.mean(near_rates)) if near_rates else float("nan")
     far_mean = float(np.mean(far_rates)) if far_rates else float("nan")
     return {
-        "samples": sample_count,
-        "complete_map_rate": complete / max(sample_count, 1),
+        "samples": admitted_count,
+        "attempted_samples": sample_count,
+        "complete_map_rate": complete / max(admitted_count, 1),
         "near_route_allowed_rate": near_mean,
         "far_region_allowed_rate": far_mean,
         "near_far_gap": near_mean - far_mean,
@@ -1047,6 +1364,8 @@ def mask_generation_diagnostics(
             mask_variant=mask_variant,
             noise_seed=int(seed) + offset,
         )
+        if isinstance(item, RejectedTarget):
+            continue
         metadata = item["mask_metadata"]
         attempts.append(int(metadata["sampling_attempts"]))
         proposed.update(metadata["proposed_type_counts"])
@@ -1074,6 +1393,8 @@ def mask_generation_diagnostics(
                 item["mask"],
                 item["start_pose"][:2],
                 item["goal_pose"][:2],
+                bounds=CANONICAL_OUTPUT_BOUNDS,
+                resolution=CANONICAL_MAP_CONFIG.resolution,
             )
         )
 
@@ -1085,11 +1406,12 @@ def mask_generation_diagnostics(
         }
 
     return {
-        "samples": sample_count,
+        "samples": len(attempts),
+        "attempted_samples": sample_count,
         # raw 指拒绝采样前的候选；accepted 单独报告最终样本连通率。
         "raw_connectivity_rate": raw_connectivity.get("connected", 0)
         / max(sum(raw_connectivity.values()), 1),
-        "accepted_connectivity_rate": connected / max(sample_count, 1),
+        "accepted_connectivity_rate": connected / max(len(attempts), 1),
         "average_sampling_attempts": float(np.mean(attempts)) if attempts else 0.0,
         "average_resamples": (
             float(np.mean(np.asarray(attempts) - 1)) if attempts else 0.0
@@ -1157,9 +1479,14 @@ def noise_invariance_diagnostics(
     contexts_with_stability_map = 0
     was_training = model.training
     model.eval()
+    validity_change_key = 'strict_valid_change_rate'
 
     for index in indices:
         item = dataset[int(index)]
+        if isinstance(item, RejectedTarget):
+            continue
+        validity_change_key = ('curvature_valid_change_rate' if 'curvature_limit' in item
+                               else 'strict_valid_change_rate')
         base_map = item["map"].float().to(device)
         mask = item["mask"].float().to(device)
         cost_map = item.get("cost_map")
@@ -1219,6 +1546,11 @@ def noise_invariance_diagnostics(
         )
         geometry = _decode_geometry(model, residual, start, goal)
         dense = geometry["position"]
+        physical_geometry = _decanonicalize_geometry(
+            geometry,
+            item.get("physical_start_pose", item["start_pose"]).to(device),
+            item.get("physical_goal_pose", item["goal_pose"]).to(device),
+        )
 
         control_center = control.mean(dim=0, keepdim=True)
         dense_center = dense.mean(dim=0, keepdim=True)
@@ -1248,33 +1580,42 @@ def noise_invariance_diagnostics(
         )
         mode_changes.append(float((mode != mode[0]).float().mean()))
 
-        validity = trajectory_validity_metrics(
-            dense,
-            cost_map,
-            MAP_CONFIG.cost_map_info(),
-            analytic_yaw=geometry["yaw"],
-            analytic_curvature=geometry["curvature"],
-            analytic_curvature_audit=(
-                model.audit_trajectory_state_curvature(
-                    residual, start, goal
-                )
-            ),
-            mask=mask,
-            start_pose=item["start_pose"].to(device),
-            goal_pose=item["goal_pose"].to(device),
-            condition_ids=torch.zeros(
-                noise_draws,
-                dtype=torch.long,
-                device=device,
-            ),
-        )["strict_valid"]
+        if "curvature_limit" in item:
+            # No legacy neutral ESDF check may be called physical validity
+            # for Scout. This telemetry measures curvature changes only.
+            validity = model.audit_trajectory_state_curvature(
+                residual, start, goal).amax(dim=1) <= _batch_curvature_limit(item) + 1e-6
+        else:
+            validity = trajectory_validity_metrics(
+                physical_geometry["position"],
+                cost_map,
+                MAP_CONFIG.cost_map_info(),
+                analytic_yaw=physical_geometry["yaw"],
+                analytic_curvature=physical_geometry["curvature"],
+                analytic_curvature_audit=(
+                    model.audit_trajectory_state_curvature(
+                        residual, start, goal
+                    )
+                ),
+                mask=None,
+                start_pose=item.get("physical_start_pose", item["start_pose"]).to(device),
+                goal_pose=item.get("physical_goal_pose", item["goal_pose"]).to(device),
+                condition_ids=torch.zeros(
+                    noise_draws,
+                    dtype=torch.long,
+                    device=device,
+                ),
+            )["strict_valid"]
         validity_changes.append(
             float((validity != validity[0]).float().mean())
         )
 
     model.train(was_training)
+    if not control_deviations:
+        return dict(contexts=0, attempted_contexts=context_count, diagnostic_skipped='no_admitted_targets')
     return {
-        "contexts": context_count,
+        "contexts": len(control_deviations),
+        "attempted_contexts": context_count,
         "contexts_with_stability_map": contexts_with_stability_map,
         "noise_draws": int(noise_draws),
         "control_point_mean_deviation_m": float(np.mean(control_deviations)),
@@ -1282,16 +1623,95 @@ def noise_invariance_diagnostics(
             np.mean(dense_max_deviations)
         ),
         "mode_change_rate": float(np.mean(mode_changes)),
-        "strict_valid_change_rate": float(np.mean(validity_changes)),
+        validity_change_key: float(np.mean(validity_changes)),
     }
+
+
+class Stage1EpochDataset(Dataset):
+    """Propagate the Stage-1 epoch into persistent DataLoader workers."""
+
+    def __init__(self, dataset, *, base_mask_seed):
+        self.dataset = dataset
+        self.base_mask_seed = int(base_mask_seed)
+        self._epoch = torch.zeros((), dtype=torch.int64).share_memory_()
+
+        mask_dataset = dataset
+        while isinstance(mask_dataset, Subset):
+            mask_dataset = mask_dataset.dataset
+        if not hasattr(mask_dataset, "mask_seed"):
+            raise TypeError("Stage1EpochDataset requires a mask_seed dataset")
+        self.mask_dataset = mask_dataset
+
+    def set_epoch(self, epoch):
+        self._epoch.fill_(int(epoch))
+
+    def __len__(self):
+        return len(self.dataset)
+
+    def __getitem__(self, index):
+        self.mask_dataset.mask_seed = self.base_mask_seed + int(self._epoch.item())
+        return self.dataset[index]
+
+
+def _persistent_loader_options(num_workers):
+    """Keep expensive map/path caches alive only when worker processes exist."""
+
+    if int(num_workers) <= 0:
+        return {}
+    return {
+        "persistent_workers": True,
+        "prefetch_factor": 2,
+    }
+
+
+def clip_stage1_gradients(model, *, preserve_route=False, error_if_nonfinite=False):
+    options = {"max_norm": 1.0, "error_if_nonfinite": error_if_nonfinite}
+    if not preserve_route:
+        return torch.nn.utils.clip_grad_norm_(model.parameters(), **options)
+    # Clipping a combined norm would let the geometry loss scale the otherwise
+    # independent route gradient. Both groups still use one optimizer step.
+    route = [p for name, p in model.named_parameters() if not name.startswith("terrain_decoder.")]
+    route_norm = torch.nn.utils.clip_grad_norm_(route, **options)
+    end_norm = torch.nn.utils.clip_grad_norm_(model.terrain_decoder.parameters(), **options)
+    return torch.hypot(route_norm, end_norm)
+
+
+def _require_stage1_objective(checkpoint, objective_config):
+    stored = checkpoint.get("stage1_objective_config")
+    if stored is None:
+        if (not objective_config["flow_v2"] and objective_config["endpoint_curvature_weight"] == 0.0
+                and objective_config["mask_noise_mode"] == "legacy_random"):
+            return
+    elif {"flow_v2": False, "endpoint_loss_weight": 0.25, **stored} == objective_config:
+        return
+    raise ValueError("Checkpoint Stage-1 objective/noise protocol does not match the current configuration")
 
 
 def train_stage1(args, device):
     """Stage 1：仅用部分观测条件和示范轨迹训练基础生成器。"""
+    data_protocol = getattr(args, "data_protocol", "legacy")
+    training_data_contract = None
+    demo_target_semantics = DEMO_TARGET_SEMANTICS
+    if data_protocol == "scout":
+        from geometry.scout_training import scout_stage1_training_contract
+        training_data_contract = scout_stage1_training_contract()
+        args.vehicle_radius_meters = training_data_contract["visibility_radius_m"]
+        demo_target_semantics = training_data_contract["demo_target_semantics"]
     output = Path(args.fileDir)
+    constrained_targets = (data_protocol == 'legacy' and
+        getattr(args, 'stage1_target_fit', 'legacy') == 'constrained')
+    if constrained_targets:
+        demo_target_semantics = CONSTRAINED_TARGET_SEMANTICS
+        training_data_contract = target_contract()
+    if (data_protocol == "scout" or constrained_targets) and not args.resume and any(output.glob("stage1_*.pth")):
+        raise ValueError("Changed-target retraining needs a new output directory; existing checkpoints will not be overwritten")
     output.mkdir(parents=True, exist_ok=True)
     environment_split = stage1_environment_selection(args)
+    flow_v2 = getattr(args, "stage1_flow_v2", False)
+    endpoint_weight = getattr(args, "stage1_endpoint_weight", 0.25) if flow_v2 else 0.25
     objective_config = {
+        "flow_v2": flow_v2,
+        "endpoint_loss_weight": endpoint_weight,
         "semantic_version": STAGE1_ENDPOINT_CURVATURE_OBJECTIVE,
         "endpoint_curvature_weight": float(
             args.stage1_endpoint_curvature_weight
@@ -1301,6 +1721,27 @@ def train_stage1(args, device):
         ),
         "mask_noise_mode": args.stage1_mask_noise_mode,
     }
+    if flow_v2:
+        objective_config["flow_v2_adaptive_c"] = 1.0
+    location_weight = getattr(args, "stage1_location_weight", 0.0)
+    location_conditioning = getattr(args, "stage1_location_conditioning", False)
+    joint_ends = getattr(args, "stage1_joint_end_geometry", False)
+    adjacent_weight = getattr(args, "stage1_adjacent_curvature_weight", 0.0)
+    preserve_route = getattr(args, "stage1_preserve_route", False)
+    if preserve_route and adjacent_weight <= 0:
+        raise ValueError("Route-preserving end training requires positive adjacent curvature supervision")
+    if preserve_route:
+        objective_config["preserve_route"] = True
+    if adjacent_weight < 0 or (adjacent_weight and not joint_ends):
+        raise ValueError("Adjacent curvature supervision requires the joint endpoint decoder and a nonnegative weight")
+    if adjacent_weight:
+        objective_config["adjacent_curvature_weight"] = adjacent_weight
+    if joint_ends and data_protocol != "legacy":
+        raise ValueError("The 1.6/m endpoint decoder is defined for the forest training protocol")
+    if location_weight < 0 or (location_weight > 0 and not location_conditioning):
+        raise ValueError("Stage 1 location supervision requires the location conditioning branch and a nonnegative weight")
+    if location_conditioning:
+        objective_config.update(location_conditioning=True, location_weight=location_weight)
     dynamic_train_noise = args.stage1_mask_noise_mode == "legacy_random"
     train_set, train_envs = make_partial_dataset(
         args.dataFolder,
@@ -1313,6 +1754,8 @@ def train_stage1(args, device):
         environment_names=environment_split["train"],
         dynamic_mask_noise=dynamic_train_noise,
         expected_environment_count=None,
+        data_protocol=data_protocol,
+        constrained_target_cache=(output/'target_cache_yaw_v5/train' if constrained_targets else None),
     )
     val_set, val_envs = make_partial_dataset(
         args.dataFolder,
@@ -1325,6 +1768,8 @@ def train_stage1(args, device):
         environment_names=environment_split["validation"],
         dynamic_mask_noise=False,
         expected_environment_count=None,
+        data_protocol=data_protocol,
+        constrained_target_cache=(output/'target_cache_yaw_v5/val' if constrained_targets else None),
     )
     noise_eval_set, _ = make_partial_dataset(
         args.dataFolder,
@@ -1339,6 +1784,33 @@ def train_stage1(args, device):
         environment_names=environment_split["validation"],
         dynamic_mask_noise=False,
         expected_environment_count=None,
+        data_protocol=data_protocol,
+        constrained_target_cache=(output/'target_cache_yaw_v5/val' if constrained_targets else None),
+    )
+    canonical_sample_policy = {
+        "semantic_version": CANONICAL_SAMPLE_POLICY_SEMANTICS,
+        "train": train_set.canonical_sample_manifest(),
+        "validation": val_set.canonical_sample_manifest(),
+    }
+    with open(
+        output / "canonical_sample_policy.json", "w", encoding="utf-8"
+    ) as handle:
+        json.dump(
+            canonical_sample_policy,
+            handle,
+            indent=2,
+            ensure_ascii=False,
+        )
+    print(
+        "canonical sample policy:",
+        {
+            split: {
+                key: manifest[key]
+                for key in ("attempted", "included", "excluded")
+            }
+            for split, manifest in canonical_sample_policy.items()
+            if split in {"train", "validation"}
+        },
     )
     if args.max_contexts is not None:
         train_set = Subset(train_set, range(min(len(train_set), args.max_contexts)))
@@ -1362,29 +1834,52 @@ def train_stage1(args, device):
             "near_far_gap 作为该训练先验的强度记录，不解释为独立 mask。"
         )
 
-    train_loader = DataLoader(
+    train_epoch_set = Stage1EpochDataset(
         train_set,
+        base_mask_seed=args.mask_seed,
+    )
+    loader_worker_options = _persistent_loader_options(args.num_workers)
+    if constrained_targets and args.num_workers > 0:
+        # The fitter uses autograd on CPU after the parent has run GPU backward.
+        # Forking that threaded runtime can fail on the first validation load.
+        loader_worker_options['multiprocessing_context'] = 'spawn'
+    train_loader = DataLoader(
+        train_epoch_set,
         batch_size=args.batchSize,
         shuffle=True,
         num_workers=args.num_workers,
+        collate_fn=collate_admitted_targets if constrained_targets else None,
         pin_memory=torch.cuda.is_available(),
+        **loader_worker_options,
     )
     val_loader = DataLoader(
         val_set,
         batch_size=args.batchSize,
         shuffle=False,
         num_workers=args.num_workers,
+        collate_fn=collate_admitted_targets if constrained_targets else None,
         pin_memory=torch.cuda.is_available(),
+        **loader_worker_options,
     )
 
     start_epoch = 0
     global_update = 0
     best = float("inf")
-    if args.resume:
-        model, model_args, checkpoint = load_model(args.resume, device)
+    initial_checkpoint = getattr(args, 'stage1_init_checkpoint', None)
+    if args.resume and initial_checkpoint:
+        raise ValueError('--resume and --stage1_init_checkpoint are mutually exclusive')
+    if args.resume or initial_checkpoint:
+        model, model_args, checkpoint = load_model(
+            args.resume or initial_checkpoint, device, data_protocol=data_protocol
+        )
         _require_main_method_model(model)
         _require_current_mask_semantics(checkpoint)
-        _require_demo_target_semantics(checkpoint)
+        _require_canonicalization_semantics(checkpoint)
+        if constrained_targets:
+            _require_constrained_target_contract(checkpoint, initializing=bool(initial_checkpoint))
+        else:
+            _require_demo_target_semantics(checkpoint, expected=demo_target_semantics)
+        _require_stage1_data_contract(checkpoint, data_protocol)
         _require_mask_configuration(checkpoint, args)
         stored_environment_split = checkpoint.get(
             "stage1_environment_split"
@@ -1402,26 +1897,40 @@ def train_stage1(args, device):
                 "Checkpoint Stage-1 environment split does not match the "
                 "current frozen split"
             )
-        stored_objective = checkpoint.get("stage1_objective_config")
-        legacy_objective_compatible = (
-            stored_objective is None
-            and objective_config["endpoint_curvature_weight"] == 0.0
-            and objective_config["mask_noise_mode"] == "legacy_random"
-        )
-        if (
-            not legacy_objective_compatible
-            and stored_objective != objective_config
-        ):
-            raise ValueError(
-                "Checkpoint Stage-1 objective/noise protocol does not match "
-                "the current configuration"
-            )
-        start_epoch = int(checkpoint.get("epoch", -1)) + 1
-        global_update = int(checkpoint.get("global_update", 0))
-        best = float(checkpoint.get("best_val_loss", checkpoint.get("val_loss", best)))
+        if initial_checkpoint and checkpoint['safety_cost_config'] != SAFETY_COST_CONFIG.to_dict():
+            raise ValueError('Stage-1 warm-start physical configuration differs')
+        if args.resume:
+            _require_stage1_objective(checkpoint, objective_config)
+            start_epoch = int(checkpoint.get("epoch", -1)) + 1
+            global_update = int(checkpoint.get("global_update", 0))
+            best = float(checkpoint.get("best_val_loss", checkpoint.get("val_loss", best)))
+            initial_checkpoint = checkpoint.get('stage1_initial_checkpoint')
     else:
         model_args = default_model_args()
+        model_args.update(map_norm=getattr(args, "map_norm", "batch"),
+                          location_raw_map=getattr(args, "stage1_location_raw_map", False))
+        if location_conditioning:
+            model_args["location_conditioning"] = True
+        if joint_ends:
+            model_args["trajectory_decoder"] = "joint_ends_v1"
         model = PathMeanFlowTransformer(**model_args).to(device)
+
+    if model_args["map_norm"] != getattr(args, "map_norm", "batch"):
+        raise ValueError("Stage 1 map normalization must match the loaded architecture")
+    if model_args["location_raw_map"] != getattr(args, "stage1_location_raw_map", False):
+        raise ValueError("Stage 1 raw map conditioning must match the loaded architecture")
+    if bool(model_args.get("location_conditioning", False)) != location_conditioning:
+        raise ValueError("Stage 1 location conditioning must match the loaded architecture")
+    if (model_args.get("trajectory_decoder") == "joint_ends_v1") != joint_ends:
+        raise ValueError("Stage 1 endpoint geometry must match the loaded architecture")
+
+    if initial_checkpoint and not args.resume:
+        # load_model also reads the source optimizer and state tensors; this is
+        # a weights-only warm start, so do not retain those GPU copies.
+        checkpoint.pop('optimizer_state_dict', None)
+        checkpoint.pop('model_state_dict', None)
+        print(f'Stage 1 warm-start: {initial_checkpoint}; fresh optimizer, epoch=0, update=0',
+              flush=True)
 
     writer = _make_tensorboard_writer(
         output,
@@ -1454,6 +1963,24 @@ def train_stage1(args, device):
         checkpoint.get("representation_diagnostics") if args.resume else None
     )
 
+    from stage1_diagnostics import make_fixed_training_probe, evaluate_fixed_training_probe
+    training_probe = make_fixed_training_probe(train_set, seed=args.seed+80_000)
+    with (output/'training_probe.json').open('w', encoding='utf-8') as handle:
+        json.dump({key:value for key,value in training_probe.items() if key!='batch'},
+                  handle, indent=2, ensure_ascii=False)
+
+    def record_training_probe(epoch, phase):
+        metrics = evaluate_fixed_training_probe(model, training_probe, device)
+        record = dict(epoch=epoch, update=global_update, phase=phase, metrics=metrics)
+        with (output/'training_probe_history.jsonl').open('a', encoding='utf-8') as handle:
+            handle.write(json.dumps(record, ensure_ascii=False, allow_nan=False)+'\n')
+        _log_numeric_tree(writer, 'stage1/fixed_train_probe', metrics, global_update)
+        writer.flush()
+        print('stage1 fixed training probe:', json.dumps(record), flush=True)
+        return metrics
+
+    training_probe_metrics = record_training_probe(start_epoch, 'initial')
+
     updates_this_run = 0
     component_keys = (
         "flow",
@@ -1462,7 +1989,18 @@ def train_stage1(args, device):
         "curvature_weighted",
         "endpoint_curvature_pass_rate",
     )
+    if flow_v2:
+        component_keys += ("raw_flow_mse",)
+    if location_weight > 0:
+        component_keys += ("location",)
+    if adjacent_weight:
+        component_keys += ("adjacent_curvature",)
+    if preserve_route:
+        component_keys += ("end_motion",)
     for epoch in range(start_epoch, args.stage1_epochs):
+        # Keep one geometry per sample within an epoch, but expose a new
+        # deterministic UAV survey realization at the next epoch.
+        train_epoch_set.set_epoch(epoch)
         model.train()
         train_total = 0.0
         train_batches = 0
@@ -1470,6 +2008,8 @@ def train_stage1(args, device):
         train_component_counts = {key: 0 for key in component_keys}
         train_curvature_invalid = 0
         train_curvature_skipped = 0
+        train_admission = dict(attempted=0, used=0, rejected=0, reasons=Counter())
+        train_examples = 0
         train_gradient_norm = 0.0
         for batch in tqdm(train_loader, desc=f"Stage 1 train {epoch}"):
             if (
@@ -1477,11 +2017,23 @@ def train_stage1(args, device):
                 and updates_this_run >= args.stage1_max_updates
             ):
                 break
+            admission = batch.get('_target_admission')
+            if admission is not None:
+                for key in ('attempted', 'used', 'rejected'):
+                    train_admission[key] += admission[key]
+                train_admission['reasons'].update(admission['reasons'])
+                if admission['used'] == 0:
+                    continue
             optimizer.zero_grad(set_to_none=True)
             loss, terms = prior_transport_loss(
                 model,
                 batch,
                 device,
+                flow_v2=flow_v2,
+                endpoint_loss_weight=endpoint_weight,
+                location_weight=location_weight,
+                adjacent_curvature_weight=adjacent_weight,
+                preserve_route=preserve_route,
                 endpoint_curvature_weight=(
                     args.stage1_endpoint_curvature_weight
                 ),
@@ -1500,18 +2052,18 @@ def train_stage1(args, device):
                     f"Non-finite Stage 1 loss at update {global_update}"
                 )
             loss.backward()
-            gradient_norm = torch.nn.utils.clip_grad_norm_(
-                model.parameters(), 1.0
-            )
+            gradient_norm = clip_stage1_gradients(model, preserve_route=preserve_route)
             optimizer.step()
             global_update += 1
             updates_this_run += 1
-            train_total += float(loss.detach())
+            used = int(terms['used_examples'])
+            train_examples += used
+            train_total += float(loss.detach()) * used
             for key in component_keys:
                 value = float(terms[key].detach())
                 if math.isfinite(value):
-                    train_component_totals[key] += value
-                    train_component_counts[key] += 1
+                    train_component_totals[key] += value * used
+                    train_component_counts[key] += used
             train_gradient_norm += float(gradient_norm.detach())
             train_batches += 1
             _log_stage1_update_metrics(
@@ -1524,15 +2076,19 @@ def train_stage1(args, device):
             )
             if updates_this_run == 1 or updates_this_run % 100 == 0:
                 writer.flush()
-            if updates_this_run % 100 == 0:
+            if updates_this_run == 1 or updates_this_run % 100 == 0:
                 target_state = path_coordinates_from_batch(batch)
                 print(
                     f"stage1 update={global_update} "
                     f"loss={float(loss.detach()):.7f} "
                     f"grad={float(gradient_norm.detach()):.5f} "
                     f"target_std={float(target_state.std()):.4f} "
-                    f"used={terms['used_examples']}"
+                    f"used={terms['used_examples']} "
+                    f"admission_rejected={train_admission['rejected']}/"
+                    f"{train_admission['attempted']}", flush=True
                 )
+            if updates_this_run % 100 == 0:
+                training_probe_metrics = record_training_probe(epoch, 'training')
 
         model.eval()
         val_total = 0.0
@@ -1541,11 +2097,20 @@ def train_stage1(args, device):
         val_component_counts = {key: 0 for key in component_keys}
         val_curvature_invalid = 0
         val_curvature_skipped = 0
+        val_admission = dict(attempted=0, used=0, rejected=0, reasons=Counter())
+        val_examples = 0
         representation_batch = None
         val_generator = torch.Generator(device=device).manual_seed(
             args.seed + epoch
         )
         for batch in tqdm(val_loader, desc=f"Stage 1 val {epoch}"):
+            admission = batch.get('_target_admission')
+            if admission is not None:
+                for key in ('attempted', 'used', 'rejected'):
+                    val_admission[key] += admission[key]
+                val_admission['reasons'].update(admission['reasons'])
+                if admission['used'] == 0:
+                    continue
             if representation_batch is None:
                 representation_batch = batch
             loss, terms = prior_transport_loss(
@@ -1553,6 +2118,11 @@ def train_stage1(args, device):
                 batch,
                 device,
                 generator=val_generator,
+                flow_v2=flow_v2,
+                endpoint_loss_weight=endpoint_weight,
+                location_weight=location_weight,
+                adjacent_curvature_weight=adjacent_weight,
+                preserve_route=preserve_route,
                 endpoint_curvature_weight=(
                     args.stage1_endpoint_curvature_weight
                 ),
@@ -1566,16 +2136,25 @@ def train_stage1(args, device):
             val_curvature_skipped += int(
                 terms["skipped_demo_curvature"]
             )
-            val_total += float(loss.detach())
+            if not bool(torch.isfinite(loss)):
+                raise FloatingPointError('Non-finite Stage-1 validation loss')
+            used = int(terms['used_examples'])
+            val_examples += used
+            val_total += float(loss.detach()) * used
             for key in component_keys:
                 value = float(terms[key].detach())
                 if math.isfinite(value):
-                    val_component_totals[key] += value
-                    val_component_counts[key] += 1
+                    val_component_totals[key] += value * used
+                    val_component_counts[key] += used
             val_batches += 1
 
-        train_mean = train_total / max(train_batches, 1)
-        val_mean = val_total / max(val_batches, 1)
+        if train_examples == 0 or val_examples == 0:
+            raise ValueError('No admitted Stage-1 training or validation samples; no checkpoint selected')
+        train_mean = train_total / train_examples
+        val_mean = val_total / val_examples
+        target_admission = dict(train=train_admission, validation=val_admission)
+        if constrained_targets:
+            print('stage1 target admission:', json.dumps(target_admission), flush=True)
         train_components = {
             key: (
                 train_component_totals[key] / train_component_counts[key]
@@ -1593,10 +2172,10 @@ def train_stage1(args, device):
             for key in component_keys
         }
         train_components["base_meanflow"] = (
-            train_components["flow"] + 0.25 * train_components["endpoint"]
+            train_components["flow"] + endpoint_weight * train_components["endpoint"]
         )
         val_components["base_meanflow"] = (
-            val_components["flow"] + 0.25 * val_components["endpoint"]
+            val_components["flow"] + endpoint_weight * val_components["endpoint"]
         )
         gradient_mean = train_gradient_norm / max(train_batches, 1)
         representation_metrics = stage1_representation_diagnostics(
@@ -1605,6 +2184,7 @@ def train_stage1(args, device):
             device,
             seed=args.seed + 70_000 + epoch,
         )
+        training_probe_metrics = record_training_probe(epoch, 'epoch_end')
         try:
             noise_metrics = noise_invariance_diagnostics(
                 model,
@@ -1660,6 +2240,7 @@ def train_stage1(args, device):
                     "validation": val_curvature_skipped,
                 },
                 "mask_noise_invariance": noise_metrics,
+                "target_admission": target_admission,
                 "representation": representation_metrics,
             },
             epoch,
@@ -1672,6 +2253,8 @@ def train_stage1(args, device):
             "stage": "stage1",
             "epoch": epoch,
             "global_update": global_update,
+            "stage1_initial_checkpoint": initial_checkpoint,
+            "fixed_training_probe": training_probe_metrics,
             "train_loss": train_mean,
             "val_loss": val_mean,
             "train_loss_components": train_components,
@@ -1679,13 +2262,17 @@ def train_stage1(args, device):
             "best_val_loss": best,
             "optimizer_state_dict": optimizer.state_dict(),
             "mask_seed": args.mask_seed,
+            "mask_seed_schedule": "base_mask_seed_plus_stage1_epoch",
             "p_mask": args.p_mask,
             "mask_noise_std": MASK_NOISE_STD,
             "vehicle_radius_meters": args.vehicle_radius_meters,
             "input_mask_semantics": MASK_INPUT_SEMANTICS,
-            "mask_generation_semantics": MASK_GENERATION_SEMANTICS,
+            "mask_generation_semantics": _mask_generation_semantics(args.mask_source),
             "mask_source": args.mask_source,
-            "demo_target_semantics": DEMO_TARGET_SEMANTICS,
+            "demo_target_semantics": demo_target_semantics,
+            "data_protocol": data_protocol,
+            "training_data_contract": training_data_contract,
+            "target_admission": target_admission,
             "mask_leakage_metrics": leakage_metrics,
             "mask_generation_metrics": mask_generation_metrics,
             "mask_noise_invariance": noise_metrics,
@@ -1698,14 +2285,26 @@ def train_stage1(args, device):
                 "train": train_curvature_skipped,
                 "validation": val_curvature_skipped,
             },
-            "mask_distribution": (
-                "continuous_uav_footprint_observation_with_circular_obstacles"
-                if args.mask_source == "uav"
-                else "incomplete_observation_outside_informed_demo_ellipse"
-            ),
+            "mask_distribution": _mask_distribution(args.mask_source),
             "configuration_mask": "single_vehicle_eroded_mask",
+            "canonicalization_semantics": CANONICALIZATION_SEMANTICS,
+            "canonical_output_bounds": list(CANONICAL_OUTPUT_BOUNDS),
+            "canonical_output_shape": list(CANONICAL_MAP_CONFIG.map_shape),
+            "canonical_resolution": float(CANONICAL_MAP_CONFIG.resolution),
+            "mask_composition_semantics": CANONICAL_MASK_COMPOSITION_SEMANTICS,
+            "stability_query_frame": "physical_after_decanonicalization",
+            "uav_survey_semantics": "independent_canonical_survey_with_demo_corridor_v1",
             "stage1_environment_split": environment_split,
             "stage1_objective_config": objective_config,
+            "canonical_sample_policy": canonical_sample_policy,
+            "canonical_rejection_metrics": {
+                "train": train_set.dataset.canonical_rejection_metrics()
+                if isinstance(train_set, Subset)
+                else train_set.canonical_rejection_metrics(),
+                "validation": val_set.dataset.canonical_rejection_metrics()
+                if isinstance(val_set, Subset)
+                else val_set.canonical_rejection_metrics(),
+            },
         }
         save_checkpoint(
             output / "stage1_last.pth",
@@ -1713,6 +2312,11 @@ def train_stage1(args, device):
             model_args,
             **checkpoint_metadata,
         )
+        if getattr(args, 'stage1_save_epoch_checkpoints', False):
+            save_checkpoint(
+                output/f'stage1_epoch_{epoch+1:03d}.pth', model, model_args,
+                **checkpoint_metadata,
+            )
         if val_mean <= best:
             save_checkpoint(
                 output / "stage1_best.pth",
@@ -1738,11 +2342,9 @@ def train_stage1(args, device):
                     "privileged_constraint_distillation"
                 ),
                 "stage1": "conditional_path_meanflow_pretraining",
-                "mask_distribution": (
-                    "continuous_uav_footprint_observation_with_circular_obstacles"
-                    if args.mask_source == "uav"
-                    else "conditioned_on_dense_demo_validity"
-                ),
+                "stage1_initial_checkpoint": initial_checkpoint,
+                "safety_cost_config": SAFETY_COST_CONFIG.to_dict(),
+                "mask_distribution": _mask_distribution(args.mask_source),
                 "configuration_mask": "single_vehicle_eroded_mask",
                 "model_args": model_args,
                 "representation_semantic_version": (
@@ -1753,15 +2355,26 @@ def train_stage1(args, device):
                 "environment_split": environment_split,
                 "objective_config": objective_config,
                 "mask_seed": args.mask_seed,
+                "mask_seed_schedule": "base_mask_seed_plus_stage1_epoch",
                 "p_mask": args.p_mask,
                 "mask_noise_std": MASK_NOISE_STD,
                 "vehicle_radius_meters": args.vehicle_radius_meters,
                 "mask_source": args.mask_source,
-                "mask_generation_semantics": MASK_GENERATION_SEMANTICS,
+                "mask_generation_semantics": _mask_generation_semantics(args.mask_source),
                 "mask_noise_invariance": noise_metrics,
                 "representation_diagnostics": representation_metrics,
                 "input_mask_semantics": MASK_INPUT_SEMANTICS,
-                "demo_target_semantics": DEMO_TARGET_SEMANTICS,
+                "canonicalization_semantics": CANONICALIZATION_SEMANTICS,
+                "canonical_output_bounds": list(CANONICAL_OUTPUT_BOUNDS),
+                "canonical_output_shape": list(CANONICAL_MAP_CONFIG.map_shape),
+                "canonical_resolution": float(CANONICAL_MAP_CONFIG.resolution),
+                "canonical_sample_policy": canonical_sample_policy,
+                "mask_composition_semantics": CANONICAL_MASK_COMPOSITION_SEMANTICS,
+                "stability_query_frame": "physical_after_decanonicalization",
+                "uav_survey_semantics": "independent_canonical_survey_with_demo_corridor_v1",
+                "demo_target_semantics": demo_target_semantics,
+                "data_protocol": data_protocol,
+                "training_data_contract": training_data_contract,
                 "mask_leakage_metrics": leakage_metrics,
                 "mask_generation_metrics": mask_generation_metrics,
                 "inference_uses_privileged_map": False,
@@ -1986,6 +2599,37 @@ def _decode_geometry(model, state, start, goal):
     return model.evaluate_trajectory_state(state, start, goal)
 
 
+def _decanonicalize_geometry(geometry, physical_start, physical_goal):
+    """Map model geometry back to the original physical frame for stability."""
+    position = geometry["position"]
+    yaw = geometry["yaw"]
+    pose = torch.cat((position, yaw.unsqueeze(-1)), dim=-1)
+    physical_pose = decanonicalize_trajectory(
+        pose, physical_start, physical_goal
+    )
+    theta = torch.atan2(
+        physical_goal[..., 1] - physical_start[..., 1],
+        physical_goal[..., 0] - physical_start[..., 0],
+    )
+    cos_theta = torch.cos(theta).unsqueeze(-1)
+    sin_theta = torch.sin(theta).unsqueeze(-1)
+
+    def rotate_vectors(value):
+        x, y = value[..., 0], value[..., 1]
+        return torch.stack(
+            (cos_theta * x - sin_theta * y, cos_theta * y + sin_theta * x),
+            dim=-1,
+        )
+
+    result = dict(geometry)
+    result["position"] = physical_pose[..., :2]
+    result["yaw"] = physical_pose[..., 2]
+    for key in ("first_derivative", "second_derivative"):
+        if key in geometry:
+            result[key] = rotate_vectors(geometry[key])
+    return result
+
+
 def _sample_context_indices(total, count, seed):
     """每轮确定性采样 context；数量不足时允许有放回采样。"""
     generator = torch.Generator().manual_seed(int(seed))
@@ -2062,8 +2706,8 @@ def _select_endpoint_feasible_contexts(
             return_mask_metadata=True,
         )
         feasibility = endpoint_stability_feasibility(
-            context["start_pose"],
-            context["goal_pose"],
+            context.get("physical_start_pose", context["start_pose"]),
+            context.get("physical_goal_pose", context["goal_pose"]),
             context["cost_map"],
             MAP_CONFIG.cost_map_info(),
             start_yaw_tolerance_rad=0.0,
@@ -2236,6 +2880,8 @@ def collect_privileged_distillation_round(
             context["mask"],
             context["start_pose"][:2],
             context["goal_pose"][:2],
+            bounds=CANONICAL_OUTPUT_BOUNDS,
+            resolution=CANONICAL_MAP_CONFIG.resolution,
         ):
             disconnected_pairs += count
             correction_failure_reason_counts["mask_disconnected"] += count
@@ -2258,6 +2904,12 @@ def collect_privileged_distillation_round(
         )
         start_pose = context["start_pose"].float().to(device).unsqueeze(0)
         goal_pose = context["goal_pose"].float().to(device).unsqueeze(0)
+        physical_start_pose = context.get(
+            "physical_start_pose", context["start_pose"]
+        ).float().to(device).unsqueeze(0)
+        physical_goal_pose = context.get(
+            "physical_goal_pose", context["goal_pose"]
+        ).float().to(device).unsqueeze(0)
         start, goal = normalize_poses(
             start_pose, goal_pose, model.coordinate_scale, device
         )
@@ -2274,7 +2926,9 @@ def collect_privileged_distillation_round(
         )
 
         signed_mask_distance = build_signed_mask_distance_map(
-            context["mask"], MAP_CONFIG.cost_map_info(), device=device
+            context["mask"],
+            CANONICAL_MAP_CONFIG.cost_map_info(),
+            device=device,
         )
         with torch.no_grad():
             # 关键：proposal 来自本轮开始时的当前模型，而不是冻结 Stage 1。
@@ -2288,31 +2942,34 @@ def collect_privileged_distillation_round(
             proposal_geometry = _decode_geometry(
                 model, proposal, start_k, goal_k
             )
-            proposal_dense = proposal_geometry["position"]
+            physical_proposal_geometry = _decanonicalize_geometry(
+                proposal_geometry,
+                physical_start_pose.repeat(count, 1),
+                physical_goal_pose.repeat(count, 1),
+            )
+            proposal_dense = physical_proposal_geometry["position"]
             initial_cost = privileged_planning_cost(
                 proposal_dense,
-                start_pose,
-                goal_pose,
+                physical_start_pose,
+                physical_goal_pose,
                 context["cost_map"].to(device),
                 MAP_CONFIG.cost_map_info(),
-                analytic_yaw=proposal_geometry["yaw"],
-                analytic_curvature=proposal_geometry["curvature"],
-                analytic_first_derivative=(
-                    proposal_geometry["first_derivative"]
-                ),
-                analytic_second_derivative=(
-                    proposal_geometry["second_derivative"]
-                ),
+                analytic_yaw=physical_proposal_geometry["yaw"],
+                analytic_curvature=physical_proposal_geometry["curvature"],
+                analytic_first_derivative=physical_proposal_geometry["first_derivative"],
+                analytic_second_derivative=physical_proposal_geometry["second_derivative"],
                 mask=context["mask"].to(device),
                 signed_mask_distance_map=signed_mask_distance,
+                mask_trajectory=proposal_geometry["position"],
+                mask_map_info=CANONICAL_MAP_CONFIG.cost_map_info(),
                 return_per_sample=True,
             )
             initial_validity = trajectory_validity_metrics(
                 proposal_dense,
                 context["cost_map"].to(device),
                 MAP_CONFIG.cost_map_info(),
-                analytic_yaw=proposal_geometry["yaw"],
-                analytic_curvature=proposal_geometry["curvature"],
+                analytic_yaw=physical_proposal_geometry["yaw"],
+                analytic_curvature=physical_proposal_geometry["curvature"],
                 analytic_curvature_audit=(
                     model.audit_trajectory_state_curvature(
                         proposal, start_k, goal_k
@@ -2320,8 +2977,10 @@ def collect_privileged_distillation_round(
                 ),
                 mask=context["mask"].to(device),
                 signed_mask_distance_map=signed_mask_distance,
-                start_pose=start_pose,
-                goal_pose=goal_pose,
+                mask_trajectory=proposal_geometry["position"],
+                mask_map_info=CANONICAL_MAP_CONFIG.cost_map_info(),
+                start_pose=physical_start_pose,
+                goal_pose=physical_goal_pose,
                 condition_ids=torch.zeros(
                     count,
                     dtype=torch.long,
@@ -2329,31 +2988,53 @@ def collect_privileged_distillation_round(
                 ),
             )
 
+        proposal_physical = decanonicalize_residual(
+            proposal,
+            physical_start_pose.repeat(count, 1),
+            physical_goal_pose.repeat(count, 1),
+        )
         if cost_scale_audit is None:
             cost_scale_audit = privileged_optimizer_scale_diagnostics(
-                proposal,
-                start_pose,
-                goal_pose,
+                proposal_physical,
+                physical_start_pose,
+                physical_goal_pose,
                 context["cost_map"].to(device),
                 MAP_CONFIG.cost_map_info(),
                 coordinate_scale=model.coordinate_scale,
-            mask=context["mask"].to(device),
-            signed_mask_distance_map=signed_mask_distance,
+                mask=None,
+                signed_mask_distance_map=None,
         )
 
         # 完整地图只进入优化器，绝不传入模型。
         optimized = apply_privileged_path_correction(
-            proposal,
-            start_pose,
-            goal_pose,
+            proposal_physical,
+            physical_start_pose,
+            physical_goal_pose,
             context["cost_map"].to(device),
             MAP_CONFIG.cost_map_info(),
             coordinate_scale=model.coordinate_scale,
-            mask=context["mask"].to(device),
-            signed_mask_distance_map=signed_mask_distance,
+            mask=None,
+            signed_mask_distance_map=None,
             iterations=config.privileged_steps,
             lr=config.privileged_lr,
             proposal_weight=config.proposal_weight,
+        )
+        optimized_target_physical = optimized["corrected_path_coordinates"]
+        optimized["corrected_path_coordinates"] = canonicalize_residual(
+            optimized_target_physical,
+            physical_start_pose.repeat(count, 1),
+            physical_goal_pose.repeat(count, 1),
+        )
+        optimized_canonical_pose = canonicalize_trajectory(
+            torch.cat(
+                (
+                    optimized["trajectory"],
+                    optimized["yaw"].unsqueeze(-1),
+                ),
+                dim=-1,
+            ),
+            physical_start_pose.repeat(count, 1),
+            physical_goal_pose.repeat(count, 1),
         )
         final_validity = trajectory_validity_metrics(
             optimized["trajectory"],
@@ -2364,8 +3045,10 @@ def collect_privileged_distillation_round(
             analytic_curvature_audit=optimized["curvature_audit"],
             mask=context["mask"].to(device),
             signed_mask_distance_map=signed_mask_distance,
-            start_pose=start_pose,
-            goal_pose=goal_pose,
+            mask_trajectory=optimized_canonical_pose[..., :2],
+            mask_map_info=CANONICAL_MAP_CONFIG.cost_map_info(),
+            start_pose=physical_start_pose,
+            goal_pose=physical_goal_pose,
             condition_ids=torch.zeros(
                 count,
                 dtype=torch.long,
@@ -2784,10 +3467,11 @@ def train_stage2_privileged_distillation(args, device):
                 "stage2_best.pth 仅用于评估和部署"
             )
         _require_current_mask_semantics(checkpoint)
+        _require_canonicalization_semantics(checkpoint)
         _require_demo_target_semantics(checkpoint)
         _require_privileged_cost_semantics(checkpoint)
         _require_stage2_prior_physical_config(checkpoint, args)
-        _require_stage2_mask_generation_semantics(checkpoint)
+        _require_stage2_mask_generation_semantics(checkpoint, args.mask_source)
         _require_stage2_context_semantics(checkpoint)
         if checkpoint.get("stage") not in {
             "stage2_privileged_constraint_distillation",
@@ -2813,6 +3497,7 @@ def train_stage2_privileged_distillation(args, device):
             raise ValueError("Stage 2 必须通过 --prior_checkpoint 指定 Stage 1 模型")
         model, model_args, checkpoint = load_model(args.prior_checkpoint, device)
         _require_current_mask_semantics(checkpoint)
+        _require_canonicalization_semantics(checkpoint)
         _require_demo_target_semantics(checkpoint)
         _require_mask_configuration(checkpoint, args)
         buffer = PathCorrectionReplayBuffer(
@@ -2844,6 +3529,7 @@ def train_stage2_privileged_distillation(args, device):
         mask_seed=args.mask_seed,
         p_mask=args.p_mask,
         mask_mode="stage2_independent",
+        mask_source=args.mask_source,
         vehicle_radius_meters=args.vehicle_radius_meters,
     )
     available_contexts = len(train_set)
@@ -2965,14 +3651,19 @@ def train_stage2_privileged_distillation(args, device):
             path_correction_failures_path=str(failure_path.resolve()),
             train_metrics=train_metrics,
             mask_noise_invariance=noise_metrics,
-            mask_distribution=(
-                "resampled_each_round_local_intervention_"
-                "with_bounded_demo_blockage_and_endpoint_yaw_corridors"
-            ),
+            mask_distribution=_mask_distribution(args.mask_source, stage2=True),
             configuration_mask=(
                 "single_vehicle_eroded_mask_with_endpoint_yaw_corridors"
             ),
-            mask_generation_semantics=STAGE2_MASK_GENERATION_SEMANTICS,
+            canonicalization_semantics=CANONICALIZATION_SEMANTICS,
+            canonical_output_bounds=list(CANONICAL_OUTPUT_BOUNDS),
+            canonical_output_shape=list(CANONICAL_MAP_CONFIG.map_shape),
+            canonical_resolution=float(CANONICAL_MAP_CONFIG.resolution),
+            mask_composition_semantics=CANONICAL_MASK_COMPOSITION_SEMANTICS,
+            stability_query_frame="physical_after_decanonicalization",
+            uav_survey_semantics="independent_canonical_survey_with_demo_corridor_v1",
+            mask_generation_semantics=_mask_generation_semantics(args.mask_source, stage2=True),
+            mask_source=args.mask_source,
             stage2_context_semantics=STAGE2_CONTEXT_SEMANTICS,
             endpoint_mask_corridor_meters=(
                 SAFETY_COST_CONFIG.endpoint_mask_corridor_meters
@@ -3011,14 +3702,12 @@ def train_stage2_privileged_distillation(args, device):
                 ),
                 "stage1": "conditional_path_meanflow_pretraining",
                 "stage2": "iterative_privileged_constraint_distillation",
-                "mask_distribution": (
-                    "resampled_each_round_local_intervention_"
-                    "with_bounded_demo_blockage_and_endpoint_yaw_corridors"
-                ),
+                "mask_distribution": _mask_distribution(args.mask_source, stage2=True),
                 "configuration_mask": (
                     "single_vehicle_eroded_mask_with_endpoint_yaw_corridors"
                 ),
-                "mask_generation_semantics": STAGE2_MASK_GENERATION_SEMANTICS,
+                "mask_generation_semantics": _mask_generation_semantics(args.mask_source, stage2=True),
+                "mask_source": args.mask_source,
                 "stage2_context_semantics": STAGE2_CONTEXT_SEMANTICS,
                 "endpoint_mask_corridor_meters": (
                     SAFETY_COST_CONFIG.endpoint_mask_corridor_meters
@@ -3069,6 +3758,42 @@ def train_stage2_privileged_distillation(args, device):
     return output / "stage2_last.pth"
 
 
+def _sample_meanflow_euler_state(
+    model,
+    map_input,
+    source,
+    start_pose,
+    goal_pose,
+    *,
+    nfe,
+):
+    """Integrate the induced MeanFlow field over ``nfe`` equal intervals."""
+    nfe = int(nfe)
+    if nfe < 1:
+        raise ValueError(f"nfe must be at least 1, got {nfe}")
+    state = model.project_zero_sum(source)
+    timesteps = torch.linspace(
+        1.0,
+        0.0,
+        nfe + 1,
+        dtype=state.dtype,
+        device=state.device,
+    )
+    for index in range(nfe):
+        t = float(timesteps[index])
+        r = float(timesteps[index + 1])
+        velocity = model.get_velocity(
+            state,
+            t,
+            r,
+            map_input,
+            start_pose,
+            goal_pose,
+        )
+        state = model.project_zero_sum(state + (r - t) * velocity)
+    return state
+
+
 def _direct_cost_forward(
     model,
     batch,
@@ -3077,24 +3802,31 @@ def _direct_cost_forward(
     sources_per_context,
     source_generator=None,
     source=None,
+    sampling_nfe=1,
+    curvature_limit=None,
 ):
-    """Differentiable deployment-point forward pass and privileged task cost."""
+    """Differentiable sampled-state forward pass and privileged task cost."""
+    curvature_limit = float(SAFETY_COST_CONFIG.curvature_limit if curvature_limit is None else curvature_limit)
     map_input = batch["map"].float().to(device)
-    physical_start = batch["start_pose"].float().to(device)
-    physical_goal = batch["goal_pose"].float().to(device)
-    cost_map = batch["cost_map"].float().to(device)
+    start_pose = batch["start_pose"].float().to(device)
+    goal_pose = batch["goal_pose"].float().to(device)
+    physical_start = batch.get("physical_start_pose", batch["start_pose"]).float().to(device)
+    physical_goal = batch.get("physical_goal_pose", batch["goal_pose"]).float().to(device)
+    cost_map = batch["cost_map"].float().to(device) if "cost_map" in batch else None
     mask = batch["mask"].float().to(device)
     contexts = map_input.shape[0]
     repeats = int(sources_per_context)
 
     map_k = map_input.repeat_interleave(repeats, dim=0)
-    start_k = physical_start.repeat_interleave(repeats, dim=0)
-    goal_k = physical_goal.repeat_interleave(repeats, dim=0)
-    cost_map_k = cost_map.repeat_interleave(repeats, dim=0)
+    start_k = start_pose.repeat_interleave(repeats, dim=0)
+    goal_k = goal_pose.repeat_interleave(repeats, dim=0)
+    physical_start_k = physical_start.repeat_interleave(repeats, dim=0)
+    physical_goal_k = physical_goal.repeat_interleave(repeats, dim=0)
+    cost_map_k = cost_map.repeat_interleave(repeats, dim=0) if cost_map is not None else None
     mask_k = mask.repeat_interleave(repeats, dim=0)
     signed_mask = build_signed_mask_distance_map(
         mask,
-        MAP_CONFIG.cost_map_info(),
+        CANONICAL_MAP_CONFIG.cost_map_info(),
         device=device,
     ).repeat_interleave(repeats, dim=0)
     start_model, goal_model = normalize_poses(
@@ -3131,13 +3863,27 @@ def _direct_cost_forward(
             )
     source = model.project_zero_sum(source)
 
-    # This is exactly the deployed PMF one-step endpoint (t=1,r=0), without
-    # calling the @torch.no_grad sampling wrapper.
-    one = torch.ones(count, dtype=map_k.dtype, device=device)
-    zero = torch.zeros(count, dtype=map_k.dtype, device=device)
-    state = model.project_zero_sum(
-        model(map_k, source, one, zero, start_model, goal_model)
-    )
+    sampling_nfe = int(sampling_nfe)
+    if sampling_nfe < 1:
+        raise ValueError(
+            f"sampling_nfe must be at least 1, got {sampling_nfe}"
+        )
+    if sampling_nfe == 1:
+        # Preserve the exact deployed PMF one-step endpoint (t=1,r=0).
+        one = torch.ones(count, dtype=map_k.dtype, device=device)
+        zero = torch.zeros(count, dtype=map_k.dtype, device=device)
+        state = model.project_zero_sum(
+            model(map_k, source, one, zero, start_model, goal_model)
+        )
+    else:
+        state = _sample_meanflow_euler_state(
+            model,
+            map_k,
+            source,
+            start_model,
+            goal_model,
+            nfe=sampling_nfe,
+        )
     geometry = model.evaluate_trajectory_state(
         state,
         start_model,
@@ -3148,30 +3894,50 @@ def _direct_cost_forward(
         start_model,
         goal_model,
     )
-    _, components = privileged_planning_cost(
-        geometry["position"],
-        start_k,
-        goal_k,
-        cost_map_k,
-        MAP_CONFIG.cost_map_info(),
-        analytic_yaw=geometry["yaw"],
-        analytic_curvature=geometry["curvature"],
-        analytic_first_derivative=geometry["first_derivative"],
-        analytic_second_derivative=geometry["second_derivative"],
-        mask=mask_k,
-        signed_mask_distance_map=signed_mask,
-        return_per_sample=True,
-        return_components=True,
+    scout_validity = None
+    if "scout_env_path" in batch:
+        from geometry.scout_training import evaluate_scout_controls
+        geometry = evaluate_scout_controls(geometry["control_points"])
+        curvature_audit = geometry["curvature"]
+    physical_geometry = _decanonicalize_geometry(
+        geometry, physical_start_k, physical_goal_k
     )
+    if "scout_env_path" in batch:
+        from geometry.scout_cost import load_scout_world, scout_endpoint_cost
+        worlds = [load_scout_world(path) for path in batch["scout_env_path"] for _ in range(repeats)]
+        components, scout_validity = scout_endpoint_cost(
+            physical_geometry, geometry, worlds, mask_k, signed_mask, physical_start_k, physical_goal_k)
+    else:
+        _, components = privileged_planning_cost(
+            physical_geometry["position"],
+            physical_start_k,
+            physical_goal_k,
+            cost_map_k,
+            MAP_CONFIG.cost_map_info(),
+            analytic_yaw=physical_geometry["yaw"],
+            analytic_curvature=physical_geometry["curvature"],
+            analytic_first_derivative=physical_geometry["first_derivative"],
+            analytic_second_derivative=physical_geometry["second_derivative"],
+            mask=mask_k,
+            signed_mask_distance_map=signed_mask,
+            mask_trajectory=geometry["position"],
+            mask_map_info=CANONICAL_MAP_CONFIG.cost_map_info(),
+            return_per_sample=True,
+            return_components=True,
+            curvature_limit=curvature_limit,
+        )
     return {
         "state": state,
         "source": source,
         "geometry": geometry,
+        "physical_geometry": physical_geometry,
         "curvature_audit": curvature_audit,
         "components": components,
         "task_cost": components["task_cost"],
         "start_pose": start_k,
         "goal_pose": goal_k,
+        "physical_start_pose": physical_start_k,
+        "physical_goal_pose": physical_goal_k,
         "cost_map": cost_map_k,
         "mask": mask_k,
         "signed_mask_distance": signed_mask,
@@ -3180,6 +3946,9 @@ def _direct_cost_forward(
         ).repeat_interleave(repeats),
         "contexts": contexts,
         "sources_per_context": repeats,
+        "scout_validity": scout_validity,
+        "scout_active_violation_mgda": scout_validity is not None,
+        "curvature_limit": curvature_limit,
     }
 
 
@@ -3196,8 +3965,9 @@ def _direct_cost_mgda_update(
     device,
     *,
     return_geometry=False,
+    normalize_gradients=False,
 ):
-    """Build the exact raw F/S/K MGDA gradient for one training batch."""
+    """Combine F/S/K parameter gradients in raw or unit-gradient coordinates."""
     parameters = [
         parameter
         for parameter in model.parameters()
@@ -3215,6 +3985,9 @@ def _direct_cost_mgda_update(
 
     gradient_tuples = []
     for index, loss in enumerate(losses):
+        if normalize_gradients and not loss.requires_grad:
+            gradient_tuples.append((None,) * len(parameters))
+            continue
         gradient_tuples.append(
             torch.autograd.grad(
                 loss,
@@ -3225,6 +3998,7 @@ def _direct_cost_mgda_update(
         )
 
     gram = torch.zeros((3, 3), dtype=torch.float64, device="cpu")
+    product_dtype = torch.float64 if normalize_gradients else torch.float32
     for first_index in range(3):
         for second_index in range(first_index, 3):
             value = torch.zeros((), dtype=torch.float64, device=device)
@@ -3234,15 +4008,29 @@ def _direct_cost_mgda_update(
             ):
                 if first is not None and second is not None:
                     value = value + (
-                        first.detach().float() * second.detach().float()
+                        first.detach().to(product_dtype) * second.detach().to(product_dtype)
                     ).sum().double()
             scalar = float(value.detach().cpu())
             gram[first_index, second_index] = scalar
             gram[second_index, first_index] = scalar
 
-    solution = solve_mgda_active_set(gram)
+    active = None
+    if output_batch.get("scout_active_violation_mgda", False):
+        active = [index for index in range(3) if float(losses[index].detach()) > 0. and float(gram[index, index]) > 0.]
+    solver_gram = gram
+    if normalize_gradients:
+        raw_norms = gram.diag().sqrt()
+        active = [i for i in (range(3) if active is None else active) if raw_norms[i] > 1e-12]
+        inverse_norms = torch.zeros_like(raw_norms)
+        inverse_norms[active] = raw_norms[active].reciprocal()
+        # D^-1 G D^-1 is the Gram matrix of unit gradients. Keep the raw
+        # gradients for the update rather than allocating a second model-sized set.
+        solver_gram = inverse_norms[:, None] * gram * inverse_norms[None, :]
+    solution = solve_mgda_active_set(solver_gram, active_objectives=active)
     alpha = solution["alpha"]
     alpha_values = [float(value) for value in alpha.tolist()]
+    coefficients = alpha * inverse_norms if normalize_gradients else alpha
+    gradient_weights = coefficients.tolist()
     with torch.no_grad():
         for parameter, component_gradients in zip(
             parameters,
@@ -3250,7 +4038,7 @@ def _direct_cost_mgda_update(
         ):
             combined = None
             for coefficient, gradient in zip(
-                alpha_values,
+                gradient_weights,
                 component_gradients,
             ):
                 if gradient is None or coefficient == 0.0:
@@ -3261,29 +4049,42 @@ def _direct_cost_mgda_update(
                     if combined is None
                     else combined + contribution
                 )
-            parameter.grad = None if combined is None else combined
+            if normalize_gradients and not active:
+                combined = torch.zeros_like(parameter)
+            parameter.grad = combined
 
-    dots = gram @ alpha
+    dots = gram @ coefficients
     mgda_norm = math.sqrt(max(float(solution["objective"]), 0.0))
     component_norms = [
         math.sqrt(max(float(gram[index, index]), 0.0))
         for index in range(3)
     ]
-    denominator = float(np.mean(component_norms))
+    responsive_norms = component_norms if active is None else [component_norms[index] for index in active]
+    denominator = float(np.mean(responsive_norms)) if responsive_norms else 0.
+    if normalize_gradients and active:
+        denominator = 1.0  # The solver inputs are unit vectors.
     details = {
         "alpha_F": alpha_values[0],
         "alpha_S": alpha_values[1],
         "alpha_K": alpha_values[2],
         "mgda_norm": mgda_norm,
         "mgda_ratio": (
-            mgda_norm / denominator if denominator > 0.0 else float("nan")
+            mgda_norm / denominator if denominator > 0.0 else (0. if active == [] else float("nan"))
         ),
         "mgda_active_set": solution["label"],
-        "mgda_common_descent": all(float(value) > 0.0 for value in dots),
+        "mgda_common_descent": all(float(dots[index]) > 0.0 for index in (range(3) if active is None else active)) and (active is None or bool(active)),
         "mgda_dot_F": float(dots[0]),
         "mgda_dot_S": float(dots[1]),
         "mgda_dot_K": float(dots[2]),
+        "mgda_responsive_objective_count": 3 if active is None else len(active),
     }
+    if normalize_gradients:
+        details.update(normalized_gradients=True, combined_norm=mgda_norm)
+        for (name, _), norm in zip(DIRECT_COST_MGDA_COMPONENTS, component_norms):
+            details[f"raw_grad_norm_{name}"] = norm
+        if return_geometry:
+            details.update(raw_grad_norms=tuple(component_norms), alpha=tuple(alpha_values),
+                           normalized_gram=solver_gram)
     if return_geometry:
         # Development-only observability.  Keep the already computed raw
         # gradients alive so an audit can compare the real Adam parameter
@@ -3427,6 +4228,8 @@ def evaluate_direct_cost_stage2(
     seed,
     baseline_snapshot=None,
     return_snapshot=False,
+    sampling_nfe=1,
+    curvature_limit=None,
 ):
     """Evaluate fixed validation contexts/sources and paired regressions."""
     was_training = model.training
@@ -3452,6 +4255,8 @@ def evaluate_direct_cost_stage2(
     pairwise_distance_sum = 0.0
     effective_rank_sum = 0.0
     snapshot_chunks = {key: [] for key in DIRECT_COST_PAIRED_VALIDITY_KEYS}
+    scout_sums = {}
+    dual_cap_sums = {label: dict(curvature=0., joint=0., safe_at_1=0.) for label in ('1p6','2p1')}
     try:
         for batch in loader:
             output = _direct_cost_forward(
@@ -3460,24 +4265,44 @@ def evaluate_direct_cost_stage2(
                 device,
                 sources_per_context=sources_per_context,
                 source_generator=source_generator,
+                sampling_nfe=sampling_nfe,
+                curvature_limit=curvature_limit,
             )
-            validity = trajectory_validity_metrics(
-                output["geometry"]["position"],
-                output["cost_map"],
-                MAP_CONFIG.cost_map_info(),
-                analytic_yaw=output["geometry"]["yaw"],
-                analytic_curvature=output["geometry"]["curvature"],
-                analytic_curvature_audit=output["curvature_audit"],
-                mask=output["mask"],
-                signed_mask_distance_map=output["signed_mask_distance"],
-                start_pose=output["start_pose"],
-                goal_pose=output["goal_pose"],
-                condition_ids=output["condition_ids"],
-            )
+            validity = output.get("scout_validity")
+            if validity is None:
+                validity = trajectory_validity_metrics(
+                    output["physical_geometry"]["position"],
+                    output["cost_map"],
+                    MAP_CONFIG.cost_map_info(),
+                    analytic_yaw=output["physical_geometry"]["yaw"],
+                    analytic_curvature=output["physical_geometry"]["curvature"],
+                    analytic_curvature_audit=output["curvature_audit"],
+                    mask=output["mask"],
+                    signed_mask_distance_map=output["signed_mask_distance"],
+                    mask_trajectory=output["geometry"]["position"],
+                    mask_map_info=CANONICAL_MAP_CONFIG.cost_map_info(),
+                    start_pose=output["physical_start_pose"],
+                    goal_pose=output["physical_goal_pose"],
+                    condition_ids=output["condition_ids"],
+                    curvature_limit=output['curvature_limit'],
+                )
             components = output["components"]
+            if output.get('scout_validity') is not None:
+                for key in ('collision_ok', 'support_ok', 'slope_ok', 'map_coverage_ok', 'mask_ok'):
+                    scout_sums[key] = scout_sums.get(key, 0.) + float(validity[key].float().sum())
             count = output["task_cost"].numel()
             contexts = output["contexts"]
             repeats = output["sources_per_context"]
+            if validity is not None and output.get('scout_validity') is None:
+                base_valid = (validity['finite_ok'] & validity['forbidden_region_ok']
+                    & validity['stability_ok'] & validity['endpoint_yaw_ok'])
+                maximum = output['curvature_audit'].abs().amax(dim=1)
+                for limit,label in ((1.6,'1p6'),(2.1,'2p1')):
+                    cap_ok = torch.isfinite(maximum) & (torch.relu(maximum-limit) <= SAFETY_COST_CONFIG.hard_constraint_epsilon)
+                    joint_ok = base_valid & cap_ok
+                    dual_cap_sums[label]['curvature'] += float(cap_ok.float().sum())
+                    dual_cap_sums[label]['joint'] += float(joint_ok.float().sum())
+                    dual_cap_sums[label]['safe_at_1'] += float(joint_ok.reshape(contexts,repeats)[:,0].float().sum())
             strict = validity["strict_valid"].reshape(contexts, repeats)
             safe_at_1_count += float(strict[:, 0].float().sum())
             safe_at_k_count += float(strict.any(dim=1).float().sum())
@@ -3528,7 +4353,9 @@ def evaluate_direct_cost_stage2(
     denominator = float(trajectory_count)
     metrics = {
         "conditions": int(condition_count),
+        **{key+'_rate': value/denominator for key, value in scout_sums.items()},
         "sources_per_context": int(sources_per_context),
+        "nfe": int(sampling_nfe),
         "task_cost": sums["task_cost"] / denominator,
         "forbidden_cost": (
             sums["weighted_forbidden_region"] / denominator
@@ -3558,6 +4385,12 @@ def evaluate_direct_cost_stage2(
         ),
     }
     metrics.update(_direct_cost_paired_transition_metrics(snapshot, comparison))
+    if not scout_sums:
+        metrics['training_curvature_limit'] = float(SAFETY_COST_CONFIG.curvature_limit if curvature_limit is None else curvature_limit)
+        for label, values in dual_cap_sums.items():
+            metrics['analytic_curvature_ok_rate_'+label] = values['curvature']/denominator
+            metrics['analytic_joint_ok_rate_'+label] = values['joint']/denominator
+            metrics['analytic_safe_at_1_'+label] = values['safe_at_1']/float(condition_count)
     if return_snapshot:
         return metrics, snapshot
     return metrics
@@ -3586,6 +4419,15 @@ def _direct_cost_validation_key(metrics, max_regression_rate=0.05):
     )
 
 
+def _stage2_curvature_limit(args):
+    override = getattr(args, 'stage2_curvature_limit', None)
+    return float(SAFETY_COST_CONFIG.curvature_limit if override is None else override)
+
+
+def _stage2_effective_safety_config(args):
+    return {**SAFETY_COST_CONFIG.to_dict(), 'curvature_limit': _stage2_curvature_limit(args)}
+
+
 def _direct_cost_config_from_args(args):
     return {
         "epochs": int(args.stage2_epochs),
@@ -3611,6 +4453,8 @@ def _direct_cost_config_from_args(args):
         ),
         "max_regression_rate": float(args.stage2_max_regression_rate),
         "use_mgda": bool(getattr(args, "stage2_use_mgda", True)),
+        "mgda_normalize": bool(getattr(args, "stage2_mgda_normalize", False)),
+        "curvature_limit": _stage2_curvature_limit(args),
     }
 
 
@@ -3652,11 +4496,15 @@ def _require_direct_cost_resume_protocol(checkpoint, args):
         )
     stored = checkpoint.get("direct_cost_config") or {}
     current = _direct_cost_config_from_args(args)
+    if checkpoint.get("stage2_mgda_normalize", current["mgda_normalize"]) != current["mgda_normalize"]:
+        raise ValueError("Stage 2 resume config mismatch for mgda_normalize")
     mutable_budget_keys = {"epochs", "max_updates"}
     for key, value in current.items():
         if key in mutable_budget_keys:
             continue
-        stored_value = stored.get(key)
+        stored_value = stored.get(key, False if key == "mgda_normalize" else None)
+        if key == 'curvature_limit' and stored_value is None:
+            stored_value = (checkpoint.get('safety_cost_config') or {}).get(key, SAFETY_COST_CONFIG.curvature_limit)
         if isinstance(value, float):
             equal = stored_value is not None and np.isclose(
                 float(stored_value), value
@@ -3678,6 +4526,26 @@ def _require_stage2_prior_physical_config(checkpoint, args):
         raise ValueError(
             "Stage 1 checkpoint vehicle radius differs from Stage 2 physical config"
         )
+    stored = checkpoint.get("safety_cost_config")
+    if stored is not None:
+        for key in ("stability_h_meters", "stability_a_meters", "stability_b_meters", "curvature_limit"):
+            if not np.isclose(stored.get(key, float("nan")),getattr(SAFETY_COST_CONFIG,key),rtol=0.,atol=1e-12):
+                raise ValueError(f"Stage 1 checkpoint {key} differs from Stage 2 physical config")
+
+
+def _stage2_physical_metadata(args):
+    if getattr(args, 'data_protocol', 'legacy') == 'scout':
+        from geometry.scout_training import SCOUT_DEMO_TARGET_SEMANTICS, scout_stage1_training_contract
+        from geometry.scout_cost import SCOUT_COST_SEMANTICS, scout_cost_contract
+        return {'data_protocol': 'scout', 'training_data_contract': scout_stage1_training_contract(),
+                'demo_target_semantics': SCOUT_DEMO_TARGET_SEMANTICS,
+                'privileged_cost_contract': scout_cost_contract(), 'privileged_cost_semantics': SCOUT_COST_SEMANTICS}
+    contract = privileged_cost_contract()
+    contract['curvature']['hard'] = f'analytic_audit_max_curvature <= {_stage2_curvature_limit(args)}'
+    contract['curvature']['curvature_limit'] = _stage2_curvature_limit(args)
+    return {'data_protocol': 'legacy', 'training_data_contract': None,
+            'demo_target_semantics': DEMO_TARGET_SEMANTICS,
+            'privileged_cost_contract': contract, 'privileged_cost_semantics': PRIVILEGED_COST_SEMANTICS}
 
 
 def _save_direct_cost_checkpoint(
@@ -3695,6 +4563,7 @@ def _save_direct_cost_checkpoint(
     source_generator,
     data_generator,
     source_checkpoint,
+    stage1_environment_split,
     environment_split,
     validation_indices,
     baseline_validation_metrics,
@@ -3714,17 +4583,27 @@ def _save_direct_cost_checkpoint(
         ),
         resume_capable=bool(include_optimizer_state),
         direct_cost_config=config,
+        safety_cost_config=_stage2_effective_safety_config(args),
+        stage2_curvature_limit_override=getattr(args, 'stage2_curvature_limit', None),
         direct_cost_train_metrics=train_metrics,
         direct_cost_validation_metrics=validation_metrics,
         best_validation_key=best_validation_key,
         source_generator_state=source_generator.get_state(),
         data_generator_state=data_generator.get_state(),
         source_checkpoint=str(source_checkpoint),
+        stage1_environment_split=stage1_environment_split,
         stage2_objective_semantics=DIRECT_COST_STAGE2_SEMANTICS,
         stage2_context_semantics=DIRECT_COST_CONTEXT_SEMANTICS,
         stage2_training_protocol_semantics=(
             DIRECT_COST_TRAINING_PROTOCOL_SEMANTICS
         ),
+        canonicalization_semantics=CANONICALIZATION_SEMANTICS,
+        canonical_output_bounds=list(CANONICAL_OUTPUT_BOUNDS),
+        canonical_output_shape=list(CANONICAL_MAP_CONFIG.map_shape),
+        canonical_resolution=float(CANONICAL_MAP_CONFIG.resolution),
+        mask_composition_semantics=CANONICAL_MASK_COMPOSITION_SEMANTICS,
+        stability_query_frame="physical_after_decanonicalization",
+        uav_survey_semantics="independent_canonical_survey_with_demo_corridor_v1",
         stage2_environment_split=environment_split,
         stage2_validation_data=str(
             Path(
@@ -3737,23 +4616,26 @@ def _save_direct_cost_checkpoint(
         fixed_validation_indices=list(validation_indices),
         direct_cost_baseline_validation_metrics=baseline_validation_metrics,
         direct_cost_baseline_snapshot=baseline_snapshot,
-        privileged_cost_contract=privileged_cost_contract(),
-        privileged_cost_semantics=PRIVILEGED_COST_SEMANTICS,
         stage2_use_mgda=bool(getattr(args, "stage2_use_mgda", True)),
+        stage2_mgda_normalize=config["mgda_normalize"],
         stage2_optimizer=_direct_cost_optimizer_name(args),
         mgda_gradient_semantics=(
-            "raw_FSK_full_parameter_exact_active_set_v1"
+            "unit_active_gradient_FSK_full_parameter_active_set_v1" if config["mgda_normalize"] else
+            ("raw_violating_nonzero_gradient_FSK_full_parameter_active_set_v1"
+             if getattr(args, 'data_protocol', 'legacy') == 'scout'
+             else "raw_FSK_full_parameter_exact_active_set_v1")
             if bool(getattr(args, "stage2_use_mgda", True))
             else "not_used_fixed_weight_task_cost"
         ),
-        mask_generation_semantics=STAGE2_MASK_GENERATION_SEMANTICS,
+        mask_generation_semantics=_mask_generation_semantics(args.mask_source, stage2=True),
+        mask_source=args.mask_source,
+        mask_distribution=_mask_distribution(args.mask_source, stage2=True),
         mask_seed=args.mask_seed,
         p_mask=args.stage2_p_mask,
         stage1_p_mask=getattr(args, "p_mask", None),
         mask_noise_std=MASK_NOISE_STD,
         vehicle_radius_meters=args.vehicle_radius_meters,
         input_mask_semantics=MASK_INPUT_SEMANTICS,
-        demo_target_semantics=DEMO_TARGET_SEMANTICS,
         representation_semantic_version=REPRESENTATION_SEMANTIC_VERSION,
         uses_stage1_anchor=False,
         uses_replay=False,
@@ -3761,25 +4643,37 @@ def _save_direct_cost_checkpoint(
         uses_cost_only_loss=True,
         inference_uses_privileged_map=False,
         inference_uses_optimizer=False,
+        **_stage2_physical_metadata(args),
     )
 
 
 def train_stage2(args, device):
     """Stage 2: direct privileged task-cost backprop at deployed one-step output."""
+    data_protocol = getattr(args, 'data_protocol', 'legacy')
+    physical_metadata = _stage2_physical_metadata(args)
+    if data_protocol == 'scout':
+        from geometry.scout_training import scout_mask_radius_meters
+        args.vehicle_radius_meters = scout_mask_radius_meters()
     output = Path(args.fileDir)
+    if data_protocol == 'scout' and not args.resume and any(output.glob('stage2_*.pth')):
+        raise ValueError('Scout Stage 2 requires a new output directory or explicit resume')
     output.mkdir(parents=True, exist_ok=True)
     use_mgda = bool(getattr(args, "stage2_use_mgda", True))
+    normalize_gradients = bool(getattr(args, "stage2_mgda_normalize", False))
 
     if args.resume:
-        model, model_args, checkpoint = load_model(args.resume, device)
+        model, model_args, checkpoint = load_model(args.resume, device, data_protocol=data_protocol)
         _require_current_mask_semantics(checkpoint)
-        _require_demo_target_semantics(checkpoint)
+        _require_canonicalization_semantics(checkpoint)
+        _require_demo_target_semantics(checkpoint, expected=physical_metadata['demo_target_semantics'])
         _require_mask_configuration(
             checkpoint,
             args,
             p_mask=args.stage2_p_mask,
         )
-        _require_privileged_cost_semantics(checkpoint)
+        _require_privileged_cost_semantics(checkpoint, expected=physical_metadata['privileged_cost_semantics'])
+        if data_protocol == 'scout' and checkpoint.get('privileged_cost_contract') != physical_metadata['privileged_cost_contract']:
+            raise ValueError('Scout Stage 2 physical cost contract differs from checkpoint')
         if checkpoint.get("stage") != "stage2_direct_privileged_cost":
             raise ValueError(
                 "--resume 必须指向 stage2_direct_privileged_cost checkpoint"
@@ -3794,6 +4688,7 @@ def train_stage2(args, device):
             != DIRECT_COST_CONTEXT_SEMANTICS
         ):
             raise ValueError("Stage 2 direct-cost context semantics mismatch")
+        _require_stage2_mask_generation_semantics(checkpoint, args.mask_source)
         _require_direct_cost_resume_protocol(checkpoint, args)
         start_epoch = int(checkpoint.get("stage2_epoch", -1)) + 1
         global_update = int(checkpoint.get("stage2_global_update", 0))
@@ -3806,10 +4701,11 @@ def train_stage2(args, device):
                 "Stage 2 必须通过 --prior_checkpoint 指定 Stage 1 模型"
             )
         model, model_args, checkpoint = load_model(
-            args.prior_checkpoint, device
+            args.prior_checkpoint, device, data_protocol=data_protocol
         )
         _require_current_mask_semantics(checkpoint)
-        _require_demo_target_semantics(checkpoint)
+        _require_canonicalization_semantics(checkpoint)
+        _require_stage2_initial_target_semantics(checkpoint, expected=physical_metadata['demo_target_semantics'])
         _require_stage2_prior_physical_config(checkpoint, args)
         start_epoch = 0
         global_update = 0
@@ -3824,7 +4720,8 @@ def train_stage2(args, device):
     if args.resume and checkpoint.get("optimizer_state_dict"):
         optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
 
-    environment_split = stage2_environment_selection(args)
+    stage1_environment_split = checkpoint.get("stage1_environment_split")
+    environment_split = stage2_environment_selection(args, checkpoint)
     if args.resume:
         stored_split = checkpoint.get("stage2_environment_split")
         if stored_split != environment_split:
@@ -3838,9 +4735,12 @@ def train_stage2(args, device):
         mask_seed=args.mask_seed,
         p_mask=args.stage2_p_mask,
         mask_mode="stage2_independent",
+        mask_source=args.mask_source,
         vehicle_radius_meters=args.vehicle_radius_meters,
         environment_names=environment_split["train"],
         dynamic_mask_noise=False,
+        expected_environment_count=None,
+        data_protocol=data_protocol,
     )
     train_epoch_set = DirectCostEpochDataset(train_base_set)
     train_set = train_epoch_set
@@ -3851,11 +4751,13 @@ def train_stage2(args, device):
         mask_seed=args.mask_seed,
         p_mask=args.stage2_p_mask,
         mask_mode="stage2_independent",
+        mask_source=args.mask_source,
         vehicle_radius_meters=args.vehicle_radius_meters,
         environment_names=environment_split["validation"],
         dynamic_mask_noise=False,
         expected_environment_count=None,
-        compute_stability_if_missing=True,
+        compute_stability_if_missing=False,
+        data_protocol=data_protocol,
     )
     if args.max_contexts is not None:
         train_set = Subset(
@@ -3903,6 +4805,7 @@ def train_stage2(args, device):
         shuffle=False,
         num_workers=args.num_workers,
         pin_memory=torch.cuda.is_available(),
+        **_persistent_loader_options(args.num_workers),
     )
     writer = _make_tensorboard_writer(
         output,
@@ -3928,6 +4831,7 @@ def train_stage2(args, device):
             sources_per_context=args.stage2_validation_sources,
             seed=args.seed + 90_000,
             baseline_snapshot=baseline_snapshot,
+            curvature_limit=_stage2_curvature_limit(args),
         )
     else:
         validation_metrics, baseline_snapshot = evaluate_direct_cost_stage2(
@@ -3937,6 +4841,7 @@ def train_stage2(args, device):
             sources_per_context=args.stage2_validation_sources,
             seed=args.seed + 90_000,
             return_snapshot=True,
+            curvature_limit=_stage2_curvature_limit(args),
         )
         baseline_validation_metrics = dict(validation_metrics)
     history.append(
@@ -3991,6 +4896,7 @@ def train_stage2(args, device):
             source_generator=source_generator,
             data_generator=data_generator,
             source_checkpoint=source_checkpoint,
+            stage1_environment_split=stage1_environment_split,
             environment_split=environment_split,
             validation_indices=validation_indices,
             baseline_validation_metrics=baseline_validation_metrics,
@@ -4057,6 +4963,7 @@ def train_stage2(args, device):
                 device,
                 sources_per_context=args.stage2_sources_per_context,
                 source_generator=source_generator,
+                curvature_limit=_stage2_curvature_limit(args),
             )
             loss = output_batch["task_cost"].mean()
             if not bool(torch.isfinite(loss)):
@@ -4068,6 +4975,7 @@ def train_stage2(args, device):
                     model,
                     output_batch,
                     device,
+                    normalize_gradients=normalize_gradients,
                 )
             else:
                 mgda_details = None
@@ -4187,6 +5095,8 @@ def train_stage2(args, device):
                 global_update == 1
                 or global_update % log_every_updates == 0
             ):
+                if normalize_gradients:
+                    print(f"stage2 update={global_update} MGDA " + json.dumps(mgda_details), flush=True)
                 progress.set_postfix(
                     cost=f"{row['task_cost']:.4f}",
                     grad=f"{row['gradient_norm_pre_clip']:.2f}",
@@ -4202,6 +5112,7 @@ def train_stage2(args, device):
                     sources_per_context=args.stage2_validation_sources,
                     seed=args.seed + 90_000,
                     baseline_snapshot=baseline_snapshot,
+                    curvature_limit=_stage2_curvature_limit(args),
                 )
                 last_eval_update = global_update
                 history.append(
@@ -4238,7 +5149,7 @@ def train_stage2(args, device):
                         f"Vmax={validation_metrics['violation_max_normalized']:.4f} "
                         f"cost={validation_metrics['task_cost']:.5f}"
                     )
-                if current_key > best_key:
+                if current_key > best_key and (data_protocol != 'scout' or regression_admissible):
                     best_key = current_key
                     _save_direct_cost_checkpoint(
                         output / "stage2_best.pth",
@@ -4254,6 +5165,7 @@ def train_stage2(args, device):
                         source_generator=source_generator,
                         data_generator=data_generator,
                         source_checkpoint=source_checkpoint,
+                        stage1_environment_split=stage1_environment_split,
                         environment_split=environment_split,
                         validation_indices=validation_indices,
                         baseline_validation_metrics=baseline_validation_metrics,
@@ -4295,6 +5207,7 @@ def train_stage2(args, device):
                 sources_per_context=args.stage2_validation_sources,
                 seed=args.seed + 90_000,
                 baseline_snapshot=baseline_snapshot,
+                curvature_limit=_stage2_curvature_limit(args),
             )
             last_eval_update = global_update
             history.append(
@@ -4308,7 +5221,7 @@ def train_stage2(args, device):
                 validation_metrics,
                 args.stage2_max_regression_rate,
             )
-            if current_key > best_key:
+            if current_key > best_key and (data_protocol != 'scout' or _direct_cost_validation_is_admissible(validation_metrics, args.stage2_max_regression_rate)):
                 best_key = current_key
                 _save_direct_cost_checkpoint(
                     output / "stage2_best.pth",
@@ -4324,6 +5237,7 @@ def train_stage2(args, device):
                     source_generator=source_generator,
                     data_generator=data_generator,
                     source_checkpoint=source_checkpoint,
+                    stage1_environment_split=stage1_environment_split,
                     environment_split=environment_split,
                     validation_indices=validation_indices,
                     baseline_validation_metrics=baseline_validation_metrics,
@@ -4351,6 +5265,7 @@ def train_stage2(args, device):
             source_generator=source_generator,
             data_generator=data_generator,
             source_checkpoint=source_checkpoint,
+            stage1_environment_split=stage1_environment_split,
             environment_split=environment_split,
             validation_indices=validation_indices,
             baseline_validation_metrics=baseline_validation_metrics,
@@ -4368,6 +5283,7 @@ def train_stage2(args, device):
         ),
         "stage1": "conditional_path_meanflow_pretraining",
         "stage2": (
+            "direct_deployment_point_unit_FSK_mgda_backpropagation" if normalize_gradients else
             "direct_deployment_point_raw_FSK_mgda_backpropagation"
             if use_mgda
             else "direct_deployment_point_task_cost_backpropagation"
@@ -4378,6 +5294,7 @@ def train_stage2(args, device):
             DIRECT_COST_TRAINING_PROTOCOL_SEMANTICS
         ),
         "stage2_use_mgda": use_mgda,
+        "stage2_mgda_normalize": normalize_gradients,
         "stage2_optimizer": _direct_cost_optimizer_name(args),
         "mgda_gradient_semantics": (
             {
@@ -4389,6 +5306,8 @@ def train_stage2(args, device):
                 ],
                 "gradient_space": "shared_generator_full_parameters",
                 "solver": "exact_three_objective_active_set",
+                "objective_activity": ('violating_nonzero_gradient_only' if data_protocol == 'scout'
+                                       else 'nonzero_gradient_only' if normalize_gradients else 'all_three'),
                 "update": "MGDA_combined_gradient_then_plain_SGD_step",
             }
             if use_mgda
@@ -4398,8 +5317,7 @@ def train_stage2(args, device):
             }
         ),
         "optimized_sampling_point": {"t": 1.0, "r": 0.0},
-        "privileged_cost_contract": privileged_cost_contract(),
-        "privileged_cost_semantics": PRIVILEGED_COST_SEMANTICS,
+        **physical_metadata,
         "train_environments": train_envs,
         "validation_environments": val_envs,
         "sealed_environments": environment_split["unused"],
@@ -4412,11 +5330,12 @@ def train_stage2(args, device):
         "environment_split": environment_split,
         "fixed_validation_indices": validation_indices,
         "checkpoint_selection": (
-            "minimum_validation_task_cost_then_lexicographic_max("
+            ("paired_regression_gate_then_" if data_protocol == 'scout' else "")
+            + "minimum_validation_task_cost_then_lexicographic_max("
             "Safe@1, strict_valid_rate)"
         ),
-        "regression_gate_for_checkpoint_selection": False,
-        "regression_metrics_are_diagnostic": True,
+        "regression_gate_for_checkpoint_selection": data_protocol == 'scout',
+        "regression_metrics_are_diagnostic": data_protocol != 'scout',
         "max_regression_rate": float(args.stage2_max_regression_rate),
         "baseline_validation_metrics": baseline_validation_metrics,
         "uses_stage1_anchor": False,
@@ -4441,6 +5360,9 @@ def train_stage2(args, device):
 
 def run_workflow(args):
     """运行 Stage 1、Stage 2，或连续运行完整两阶段训练。"""
+    if (getattr(args, "data_protocol", "legacy") == "scout" and args.workflow != "stage1"
+            and getattr(args, 'stage2_objective', 'direct_endpoint') != 'direct_endpoint'):
+        raise ValueError("Scout supports endpoint Stage 2 only; random-interval training remains shelved")
     torch.manual_seed(args.seed)
     random.seed(args.seed)
     np.random.seed(args.seed)
@@ -4449,6 +5371,12 @@ def run_workflow(args):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     def run_selected_stage2():
+        if getattr(args, "stage2_objective", "direct_endpoint") == (
+            "pmta_random_interval"
+        ):
+            from stage2_pmta_training import train_stage2_pmta
+
+            return train_stage2_pmta(args, device)
         return train_stage2(args, device)
 
     if args.workflow == "stage1":

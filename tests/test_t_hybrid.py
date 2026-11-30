@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -13,7 +14,10 @@ from baselines.t_hybrid import (
     world_to_thybrid,
     write_occupancy,
     write_terrain,
+    _orient_path,
     _parse_path,
+    _parse_timings,
+    _timeout_result,
     _voxel_id,
 )
 from map_config import MAP_CONFIG
@@ -62,6 +66,26 @@ class THybridAdapterTests(unittest.TestCase):
         origin_x, origin_y = MAP_CONFIG.origin_xy
         self.assertAlmostEqual(float(path[0, 0]), origin_x + 1.0)
         self.assertAlmostEqual(float(path[0, 1]), origin_y + 2.0)
+
+    def test_orient_path_reverses_upstream_goal_to_start_order(self) -> None:
+        path = np.array([[4.0, 0.0, 0.2], [2.0, 0.0, 0.1], [0.0, 0.0, 0.0]])
+        oriented = _orient_path(path, np.array([0.0, 0.0]), np.array([4.0, 0.0]))
+        np.testing.assert_allclose(oriented[:, 0], [0.0, 2.0, 4.0])
+
+    def test_parse_method_native_timing(self) -> None:
+        self.assertEqual(
+            _parse_timings("TIMING planner_compute_s=1.2345\nfound 0\n"),
+            {"planner_compute_time_s": 1.2345},
+        )
+
+    @patch("baselines.t_hybrid._shutdown_ros_node")
+    def test_timeout_restarts_node_and_uses_fixed_budget(self, shutdown) -> None:
+        result = _timeout_result("terrain", 60.0)
+
+        shutdown.assert_called_once_with()
+        self.assertFalse(result["found"])
+        self.assertEqual(result["failure_reason"], "timeout")
+        self.assertEqual(result["planner_compute_time_s"], 60.0)
 
 
 if __name__ == "__main__":

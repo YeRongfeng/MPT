@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set +u
+source /home/sdu/yrf/devel/setup.bash
+source /home/sdu/MPT/simulation/ros_ws/devel/setup.bash
+set -u
+export PATH=/usr/bin:/bin:$PATH
+export ROS_MASTER_URI=http://127.0.0.1:13720
+export ROS_IP=127.0.0.1
+export ROS_HOSTNAME=localhost
+export GAZEBO_MASTER_URI=http://127.0.0.1:13721
+export ROS_HOME=/home/sdu/MPT/simulation/ros_ws/runtime/paired_old20_replay_20261029/ros_home
+export ROS_LOG_DIR=/home/sdu/MPT/simulation/ros_ws/runtime/paired_old20_replay_20261029/ros_logs
+export GAZEBO_LOG_PATH=/home/sdu/MPT/simulation/ros_ws/runtime/paired_old20_replay_20261029/gazebo_logs
+export GAZEBO_MODEL_DATABASE_URI=""
+export XDG_CACHE_HOME=/home/sdu/MPT/simulation/ros_ws/runtime/cache
+export OMP_NUM_THREADS=1
+export OPENBLAS_NUM_THREADS=1

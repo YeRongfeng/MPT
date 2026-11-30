@@ -14,6 +14,7 @@ import time
 import rospy
 from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped
 from nav_msgs.msg import OccupancyGrid, Path
+from std_msgs.msg import Float64MultiArray
 from tf.transformations import quaternion_from_euler
 
 
@@ -76,32 +77,51 @@ def main():
     pub_start = rospy.Publisher("/initialpose", PoseWithCovarianceStamped, queue_size=1)
     pub_goal = rospy.Publisher("/move_base_simple/goal", PoseStamped, queue_size=1)
 
-    got = {"path": None}
+    got = {"path": None, "result": None}
 
     def _on_path(msg):
         if msg.poses:
             got["path"] = msg
 
+    def _on_result(msg):
+        if len(msg.data) >= 2:
+            got["result"] = (bool(msg.data[0] >= 0.5), float(msg.data[1]))
+
     rospy.Subscriber("/sPath", Path, _on_path, queue_size=1)
-    rospy.Subscriber("/path", Path, _on_path, queue_size=1)
+    rospy.Subscriber(
+        "/t_hybrid/plan_result", Float64MultiArray, _on_result, queue_size=1
+    )
     rospy.sleep(0.5)
 
-    t0 = rospy.Time.now()
     pub_map.publish(grid)
     rospy.sleep(0.3)
 
     start = PoseWithCovarianceStamped()
     start.header = _pose(args.sx, args.sy, args.st).header
     start.pose.pose = _pose(args.sx, args.sy, args.st).pose
-    goal = _pose(args.gx, args.gy, args.gt)
     pub_start.publish(start)
     rospy.sleep(0.2)
+    request_stamp = rospy.Time.now()
+    goal = _pose(args.gx, args.gy, args.gt)
     pub_goal.publish(goal)
 
     deadline = time.time() + float(args.timeout)
     while time.time() < deadline and not rospy.is_shutdown():
+        result = got["result"]
         path = got["path"]
-        if path is not None and path.header.stamp >= t0 and len(path.poses) >= 2:
+        if result is not None and not result[0]:
+            print("TIMING planner_compute_s=%.9f" % result[1])
+            print("found 0")
+            print("planner reported no path", file=sys.stderr)
+            return 1
+        if (
+            result is not None
+            and result[0]
+            and path is not None
+            and path.header.stamp >= request_stamp
+            and len(path.poses) >= 2
+        ):
+            print("TIMING planner_compute_s=%.9f" % result[1])
             print("found %d" % len(path.poses))
             for pose in path.poses:
                 yaw = 2.0 * math.atan2(pose.pose.orientation.z, pose.pose.orientation.w)

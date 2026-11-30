@@ -25,7 +25,7 @@ from dataLoader_dit import (
     stability_cache_is_compatible,
     stability_source_map_sha256,
 )
-from map_config import MAP_CONFIG, MAP_YAW_BINS, SAFETY_COST_CONFIG
+from map_config import MAP_CONFIG, MAP_YAW_BINS, SAFETY_COST_CONFIG, STABILITY_MAP_FILENAME
 
 
 def parse_args() -> argparse.Namespace:
@@ -48,7 +48,7 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="Environment names; omit to process every valid environment.",
     )
-    parser.add_argument("--output-name", default="stability_map.npz")
+    parser.add_argument("--output-name", default=STABILITY_MAP_FILENAME)
     parser.add_argument("--yaw-bins", type=int, default=MAP_YAW_BINS)
     parser.add_argument(
         "--yaw-weight",
@@ -177,6 +177,11 @@ def process_one_env(
         format_version=np.int32(STABILITY_MAP_FORMAT_VERSION),
         semantic_version=np.asarray(STABILITY_MAP_SEMANTIC_VERSION),
         source_map_sha256=np.asarray(source_hash),
+        stability_geometry_meters=np.asarray([
+            SAFETY_COST_CONFIG.stability_h_meters,
+            SAFETY_COST_CONFIG.stability_a_meters,
+            SAFETY_COST_CONFIG.stability_b_meters,
+        ], dtype=np.float64),
     )
     os.replace(temporary, output_file)
     return "ok", output_file

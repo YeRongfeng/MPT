@@ -11,7 +11,7 @@ import tqdm
 
 # Stage 2 checkpoint 必须绑定具体路径修正目标/硬判据语义。
 PRIVILEGED_PATH_CORRECTION_SEMANTICS = (
-    "gauge44_stable_yaw_log1p_curvature_dense200_physical_bounds_segment_mask_v13"
+    "gauge44_world_xy_yaw_log1p_curvature_dense200_physical_bounds_segment_mask_v14"
 )
 PRIVILEGED_COST_SEMANTICS = PRIVILEGED_PATH_CORRECTION_SEMANTICS
 
@@ -712,10 +712,10 @@ def endpoint_stability_feasibility(
     stability_cost_map,
     map_info,
     *,
-    d_safe=SAFETY_COST_CONFIG.d_safe_meters,
+    d_safe=SAFETY_COST_CONFIG.hard_stability_margin_meters,
     start_yaw_tolerance_rad=0.0,
     goal_yaw_tolerance_rad=0.0,
-    constraint_epsilon=SAFETY_COST_CONFIG.hard_constraint_epsilon,
+    constraint_epsilon=0.0,
 ):
     """检查固定端点姿态是否满足 stability hard threshold。
 
@@ -748,42 +748,41 @@ def endpoint_stability_feasibility(
             map_info,
             device,
         )[0]
-        return float(sampled.max().detach().cpu())
+        return sampled.max().detach()
 
     start_best = best_margin(start_pose, start_yaw_tolerance_rad)
     goal_best = best_margin(goal_pose, goal_yaw_tolerance_rad)
     threshold = float(d_safe) - float(constraint_epsilon)
-    start_feasible = bool(np.isfinite(start_best) and start_best >= threshold)
-    goal_feasible = bool(np.isfinite(goal_best) and goal_best >= threshold)
+    start_feasible = bool(torch.isfinite(start_best) & (start_best > threshold))
+    goal_feasible = bool(torch.isfinite(goal_best) & (goal_best > threshold))
     return {
         "feasible": start_feasible and goal_feasible,
         "start_feasible": start_feasible,
         "goal_feasible": goal_feasible,
-        "start_best_stability_margin": start_best,
-        "goal_best_stability_margin": goal_best,
+        "start_best_stability_margin": float(start_best),
+        "goal_best_stability_margin": float(goal_best),
         "required_stability_margin": float(d_safe),
         "start_yaw_tolerance_rad": float(start_yaw_tolerance_rad),
         "goal_yaw_tolerance_rad": float(goal_yaw_tolerance_rad),
     }
 
 
-def _pose_yaw_for_batch(pose, batch_size, dtype, device, name):
-    """提取 pose yaw，并兼容单值、batch 以及每场景多轨迹的 batch。"""
+def _poses_for_batch(pose, batch_size, dtype, device, name):
+    """Align physical poses with candidate trajectories in condition-major order."""
     pose = torch.as_tensor(pose, dtype=dtype, device=device)
     if pose.ndim == 1:
-        if pose.numel() < 3:
-            raise ValueError(f"{name} must contain at least (x, y, yaw)")
-        return pose[2]
+        pose = pose.unsqueeze(0)
     if pose.ndim != 2 or pose.shape[1] < 3:
         raise ValueError(f"{name} must have shape (3,) or (B,3), got {tuple(pose.shape)}")
 
-    yaw = pose[:, 2]
-    if yaw.shape[0] == batch_size:
-        return yaw
-    if batch_size % yaw.shape[0] == 0:
-        return yaw.repeat_interleave(batch_size // yaw.shape[0])
+    if pose.shape[0] == batch_size:
+        return pose
+    if pose.shape[0] == 1:
+        return pose.expand(batch_size, -1)
+    if batch_size % pose.shape[0] == 0:
+        return pose.repeat_interleave(batch_size // pose.shape[0], dim=0)
     raise ValueError(
-        f"{name} batch ({yaw.shape[0]}) cannot be aligned with trajectory batch "
+        f"{name} batch ({pose.shape[0]}) cannot be aligned with trajectory batch "
         f"({batch_size})"
     )
 
@@ -931,12 +930,12 @@ def cost_on_dense_trajectory_tail_risk(
     out_of_bound_cost = top_tail_mean(out_violation, out_of_bound_tail_ratio)
 
     # 4) endpoint yaw 按最大角距 pi 归一化，并使用线性误差。
-    start_yaw = _pose_yaw_for_batch(
+    start_yaw = _poses_for_batch(
         start_pose, batch_size, trajectory.dtype, device, 'start_pose'
-    )
-    goal_yaw = _pose_yaw_for_batch(
+    )[:, 2]
+    goal_yaw = _poses_for_batch(
         goal_pose, batch_size, trajectory.dtype, device, 'goal_pose'
-    )
+    )[:, 2]
     yaw_diff_start = torch.atan2(
         torch.sin(yaw[:, 0] - start_yaw), torch.cos(yaw[:, 0] - start_yaw)
     )
@@ -1304,6 +1303,8 @@ def privileged_planning_cost(
     analytic_second_derivative=None,
     mask=None,
     signed_mask_distance_map=None,
+    mask_trajectory=None,
+    mask_map_info=None,
     return_per_sample=False,
     return_components=False,
     stability_tail_ratio=SAFETY_COST_CONFIG.tail_ratio,
@@ -1337,8 +1338,18 @@ def privileged_planning_cost(
     if trajectory.shape[1] < 4:
         raise ValueError("特权 cost 至少需要 4 个稠密轨迹点")
     traj_xy = trajectory[..., :2]
+    mask_xy = traj_xy if mask_trajectory is None else torch.as_tensor(
+        mask_trajectory, dtype=traj_xy.dtype, device=traj_xy.device
+    )[..., :2]
+    if mask_xy.ndim == 2:
+        mask_xy = mask_xy.unsqueeze(0)
+    if mask_xy.shape != traj_xy.shape:
+        raise ValueError(
+            "mask_trajectory must have the same (B,N,2) shape as trajectory"
+        )
     device = traj_xy.device
     batch_size, num_points, _ = traj_xy.shape
+    mask_map_info = map_info if mask_map_info is None else mask_map_info
 
     ratios = {
         "stability_tail_ratio": stability_tail_ratio,
@@ -1397,7 +1408,7 @@ def privileged_planning_cost(
     )
     resolution = float(map_info["resolution"])
 
-    # stability map 的值越大越安全。软 cost 与 hard threshold 共用 d_safe。
+    # 训练软代价使用正裕度 d_safe；硬验收单独要求路径的最小稳定性场值 > 0。
     stability_point_violation = (
         F.softplus(alpha * (d_safe - stability)) / (alpha * d_safe)
     )
@@ -1514,19 +1525,23 @@ def privileged_planning_cost(
         if signed_mask_distance_map is None:
             signed_mask_distance_map = build_signed_mask_distance_map(
                 mask,
-                map_info,
+                mask_map_info,
                 device=device,
             )
         mask_signed_distance = _sample_mask(
-            traj_xy,
+            mask_xy,
             signed_mask_distance_map,
-            map_info,
+            mask_map_info,
         )
         if segment_points.shape[1] > 0:
+            mask_segment_points = _interpolate_segment_points(
+                mask_xy,
+                spacing_m=0.5 * float(mask_map_info["resolution"]),
+            )
             mask_segment_signed_distance = _sample_mask(
-                segment_points,
+                mask_segment_points,
                 signed_mask_distance_map,
-                map_info,
+                mask_map_info,
                 mode="bilinear",
             )
     segment_composite_clearance = (
@@ -1559,20 +1574,20 @@ def privileged_planning_cost(
         forbidden_tail_ratio,
     )
 
-    start_yaw = _pose_yaw_for_batch(
+    start_yaw = _poses_for_batch(
         start_pose,
         batch_size,
         trajectory.dtype,
         device,
         "start_pose",
-    )
-    goal_yaw = _pose_yaw_for_batch(
+    )[:, 2]
+    goal_yaw = _poses_for_batch(
         goal_pose,
         batch_size,
         trajectory.dtype,
         device,
         "goal_pose",
-    )
+    )[:, 2]
     yaw_diff_start = torch.atan2(
         torch.sin(yaw[:, 0] - start_yaw),
         torch.cos(yaw[:, 0] - start_yaw),
@@ -1947,13 +1962,19 @@ def privileged_cost_contract():
         },
         "stability": {
             "optimization": "tail_mean(softplus(d_safe-stability_margin))",
+            "soft_target_margin": SAFETY_COST_CONFIG.d_safe_meters,
+            "geometry_meters": {
+                "h": SAFETY_COST_CONFIG.stability_h_meters,
+                "a": SAFETY_COST_CONFIG.stability_a_meters,
+                "b": SAFETY_COST_CONFIG.stability_b_meters,
+            },
             "yaw_forward": "exact analytic atan2(p_prime_y,p_prime_x)",
             "yaw_backward": (
                 "atan2 denominator floored by physical minimum-segment speed"
             ),
             "hard": (
-                "min_stability_margin >= "
-                f"{SAFETY_COST_CONFIG.d_safe_meters}"
+                "min_stability_margin > "
+                f"{SAFETY_COST_CONFIG.hard_stability_margin_meters}"
             ),
         },
         "curvature": {
@@ -2012,6 +2033,8 @@ def trajectory_validity_metrics(
     analytic_curvature_audit=None,
     mask=None,
     signed_mask_distance_map=None,
+    mask_trajectory=None,
+    mask_map_info=None,
     d_safe=SAFETY_COST_CONFIG.hard_stability_margin_meters,
     curvature_limit=SAFETY_COST_CONFIG.curvature_limit,
     boundary_safe_pixels=SAFETY_COST_CONFIG.boundary_safe_pixels,
@@ -2019,6 +2042,8 @@ def trajectory_validity_metrics(
     max_path_length_ratio=SAFETY_COST_CONFIG.max_path_length_ratio,
     start_pose=None,
     goal_pose=None,
+    endpoint_position_tolerance_m=0.20,
+    endpoint_tangent_yaw=None,
     endpoint_yaw_is_hard_constraint=(
         SAFETY_COST_CONFIG.endpoint_yaw_is_hard_constraint
     ),
@@ -2034,15 +2059,27 @@ def trajectory_validity_metrics(
 
     ``analytic_curvature`` 必须与稠密轨迹逐点对齐，用于积分统计。可选的
     ``analytic_curvature_audit`` 可以使用更密的解析采样；提供时，它决定
-    hard curvature 最大值、``curvature_ok`` 和 strict validity，避免稀疏
+    最大绝对曲率、``curvature_ok`` 和 strict validity，避免稀疏
     积分网格漏掉局部峰值。三阶差分只报告、不作为硬约束。长度是独立
     质量门槛，不混入 ``strict_valid``。safe@K 只有在显式提供
     condition_ids（或 batch=1）时才计算，避免把多个 condition 混成一组。
+    有任务端点时同时检查位置。原生前进样条的 analytic_yaw 来自切向；
+    带独立车身角的路径须另提供 (B,2) 实际始末切向供定向任务验收。
     """
     trajectory = torch.as_tensor(trajectory, dtype=torch.float32)
     if trajectory.ndim == 2:
         trajectory = trajectory.unsqueeze(0)
     traj_xy = trajectory[..., :2]
+    mask_xy = traj_xy if mask_trajectory is None else torch.as_tensor(
+        mask_trajectory, dtype=traj_xy.dtype, device=traj_xy.device
+    )[..., :2]
+    if mask_xy.ndim == 2:
+        mask_xy = mask_xy.unsqueeze(0)
+    if mask_xy.shape != traj_xy.shape:
+        raise ValueError(
+            "mask_trajectory must have the same (B,N,2) shape as trajectory"
+        )
+    mask_map_info = map_info if mask_map_info is None else mask_map_info
     x, y, yaw, stability = _sample_cost_map_on_dense_trajectory(
         traj_xy,
         analytic_yaw,
@@ -2059,7 +2096,7 @@ def trajectory_validity_metrics(
         analytic_curvature,
         dtype=traj_xy.dtype,
         device=traj_xy.device,
-    )
+    ).abs()
     if curvature.shape != traj_xy.shape[:2]:
         raise ValueError(
             f"analytic_curvature must be {tuple(traj_xy.shape[:2])}, got "
@@ -2073,7 +2110,7 @@ def trajectory_validity_metrics(
             analytic_curvature_audit,
             dtype=traj_xy.dtype,
             device=traj_xy.device,
-        )
+        ).abs()
         if (
             curvature_audit.ndim != 2
             or curvature_audit.shape[0] != batch_size
@@ -2137,31 +2174,35 @@ def trajectory_validity_metrics(
         if signed_mask_distance_map is None:
             signed_mask_distance_map = build_signed_mask_distance_map(
                 mask,
-                map_info,
+                mask_map_info,
                 device=traj_xy.device,
             )
         mask_signed_distance = _sample_mask(
-            traj_xy,
+            mask_xy,
             signed_mask_distance_map,
-            map_info,
+            mask_map_info,
         )
         mask_hard_signed_distance = _sample_mask(
-            traj_xy,
+            mask_xy,
             signed_mask_distance_map,
-            map_info,
+            mask_map_info,
             mode="nearest",
         )
         if segment_points.shape[1] > 0:
+            mask_segment_points = _interpolate_segment_points(
+                mask_xy,
+                spacing_m=0.5 * float(mask_map_info["resolution"]),
+            )
             mask_segment_signed_distance = _sample_mask(
-                segment_points,
+                mask_segment_points,
                 signed_mask_distance_map,
-                map_info,
+                mask_map_info,
                 mode="nearest",
             )
             mask_segment_soft_signed_distance = _sample_mask(
-                segment_points,
+                mask_segment_points,
                 signed_mask_distance_map,
-                map_info,
+                mask_map_info,
                 mode="bilinear",
             )
         mask_constraint_signed_distance = torch.cat(
@@ -2327,20 +2368,27 @@ def trajectory_validity_metrics(
         start_pose = torch.cat([traj_xy[:, 0], yaw[:, 0:1]], dim=1)
     if goal_pose is None:
         goal_pose = torch.cat([traj_xy[:, -1], yaw[:, -1:]], dim=1)
-    start_yaw = _pose_yaw_for_batch(
+    start = _poses_for_batch(
         start_pose,
         batch_size,
         trajectory.dtype,
         traj_xy.device,
         "start_pose",
     )
-    goal_yaw = _pose_yaw_for_batch(
+    goal = _poses_for_batch(
         goal_pose,
         batch_size,
         trajectory.dtype,
         traj_xy.device,
         "goal_pose",
     )
+    start_position_error = torch.linalg.vector_norm(traj_xy[:, 0] - start[:, :2], dim=1)
+    goal_position_error = torch.linalg.vector_norm(traj_xy[:, -1] - goal[:, :2], dim=1)
+    endpoint_position_ok = (
+        (start_position_error <= float(endpoint_position_tolerance_m) + float(constraint_epsilon))
+        & (goal_position_error <= float(endpoint_position_tolerance_m) + float(constraint_epsilon))
+    )
+    start_yaw, goal_yaw = start[:, 2], goal[:, 2]
     start_yaw_error = torch.abs(
         torch.atan2(
             torch.sin(yaw[:, 0] - start_yaw),
@@ -2353,10 +2401,21 @@ def trajectory_validity_metrics(
             torch.cos(yaw[:, -1] - goal_yaw),
         )
     )
+    start_tangent_error, goal_tangent_error = start_yaw_error, goal_yaw_error
+    if endpoint_tangent_yaw is not None:
+        tangents = torch.as_tensor(endpoint_tangent_yaw, dtype=yaw.dtype, device=yaw.device)
+        if tangents.shape != (batch_size, 2):
+            raise ValueError("endpoint_tangent_yaw must have shape (B,2)")
+        differences = tangents - torch.stack([start_yaw, goal_yaw], dim=1)
+        start_tangent_error, goal_tangent_error = torch.atan2(
+            differences.sin(), differences.cos()
+        ).abs().unbind(dim=1)
     if endpoint_yaw_is_hard_constraint:
         endpoint_yaw_ok = (
             (start_yaw_error <= float(start_yaw_tolerance_rad))
             & (goal_yaw_error <= float(goal_yaw_tolerance_rad))
+            & (start_tangent_error <= float(start_yaw_tolerance_rad))
+            & (goal_tangent_error <= float(goal_yaw_tolerance_rad))
         )
     else:
         endpoint_yaw_ok = torch.ones_like(box_component_ok)
@@ -2372,6 +2431,7 @@ def trajectory_validity_metrics(
         & stable
         & curvature_ok
         & forbidden_region_ok
+        & endpoint_position_ok
         & endpoint_yaw_ok
     )
     quality_ok = length_ok
@@ -2481,8 +2541,13 @@ def trajectory_validity_metrics(
         'path_length': path_length,
         'path_length_ratio': path_length_ratio,
         'third_difference_regularization': third_difference_regularization,
+        'start_position_error_m': start_position_error,
+        'goal_position_error_m': goal_position_error,
+        'endpoint_position_ok': endpoint_position_ok,
         'start_yaw_error': start_yaw_error,
         'goal_yaw_error': goal_yaw_error,
+        'start_tangent_yaw_error': start_tangent_error,
+        'goal_tangent_yaw_error': goal_tangent_error,
         'endpoint_yaw_ok': endpoint_yaw_ok,
         'third_difference_is_hard_constraint': torch.zeros_like(accepted),
         'stability_ok': stable,

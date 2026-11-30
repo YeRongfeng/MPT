@@ -8,6 +8,8 @@ from torch import nn
 
 from boundary_constrained_path import BoundaryConstrainedPathRepresentation
 from dataLoader_dit import (
+    CANONICAL_MAP_CONFIG,
+    CANONICAL_OUTPUT_BOUNDS,
     STAGE2_MAX_CONTIGUOUS_BLOCKED_FRACTION,
     STAGE2_MAX_DEMO_BLOCKED_FRACTION,
     STAGE2_MAX_MASKED_FRACTION,
@@ -46,6 +48,7 @@ from posterior_pipeline import (
     _select_endpoint_feasible_contexts,
     noise_invariance_diagnostics,
     prior_transport_loss,
+    stage1_representation_diagnostics,
 )
 
 
@@ -86,6 +89,54 @@ def _analytic_geometry(trajectory, yaw=0.0, curvature=0.0):
 
 
 class PrivilegedPosteriorTests(unittest.TestCase):
+    def test_stage1_representation_diagnostics_stays_in_canonical_frame(self):
+        class CanonicalGeometryModel(nn.Module):
+            coordinate_scale = 12.0
+
+            def forward(self, map_input, state, t, r, start, goal):
+                del map_input, t, r, start, goal
+                return state
+
+            def evaluate_trajectory_state(self, state, start, goal):
+                del state
+                start_xy = start[:, :2] * self.coordinate_scale
+                goal_xy = goal[:, :2] * self.coordinate_scale
+                alpha = torch.linspace(0.0, 1.0, 5, device=start.device)
+                position = (
+                    start_xy[:, None] * (1.0 - alpha[None, :, None])
+                    + goal_xy[:, None] * alpha[None, :, None]
+                )
+                start_yaw = torch.atan2(start[:, 3], start[:, 2])
+                goal_yaw = torch.atan2(goal[:, 3], goal[:, 2])
+                yaw = (
+                    start_yaw[:, None] * (1.0 - alpha[None])
+                    + goal_yaw[:, None] * alpha[None]
+                )
+                return {
+                    "position": position,
+                    "yaw": yaw,
+                    "curvature": torch.zeros_like(yaw),
+                    "speed": torch.ones_like(yaw),
+                }
+
+        physical_rotation = 2.93628
+        batch = {
+            "path_coordinates": torch.zeros(1, 22, 2),
+            "map": torch.zeros(1, 4, 120, 120),
+            "start_pose": torch.tensor([[-5.0, 0.0, 0.0]]),
+            "goal_pose": torch.tensor([[5.0, 0.0, 0.0]]),
+            "physical_start_pose": torch.tensor(
+                [[3.0, 4.0, physical_rotation]]
+            ),
+            "physical_goal_pose": torch.tensor(
+                [[-6.792, 6.029, physical_rotation]]
+            ),
+        }
+        metrics = stage1_representation_diagnostics(
+            CanonicalGeometryModel(), batch, torch.device("cpu"), seed=7
+        )
+        self.assertAlmostEqual(metrics["target"]["path_to_chord_mean"], 1.0)
+
     def test_stage1_reports_but_does_not_drop_curvature_invalid_fit(self):
         class ToyMeanFlow(nn.Module):
             num_edges = 22
@@ -416,6 +467,15 @@ class PrivilegedPosteriorTests(unittest.TestCase):
             0.0,
         )
 
+    def test_all_valid_mask_still_rejects_out_of_canvas_trajectory(self):
+        mask = np.ones((100, 100), dtype=np.float32)
+        trajectory = np.asarray(
+            [[-4.0, 0.0], [12.0, 0.0]],
+            dtype=np.float32,
+        )
+
+        self.assertFalse(trajectory_is_allowed(trajectory, mask))
+
     def test_stage1_obstacles_are_near_route_but_do_not_block_demo(self):
         x = np.linspace(-7.0, 7.0, 25, dtype=np.float32)
         trajectory = np.stack(
@@ -472,6 +532,7 @@ class PrivilegedPosteriorTests(unittest.TestCase):
         loader.mask_seed = 2026
         loader.p_mask = 1.0
         loader.mask_mode = "stage2_independent"
+        loader.mask_source = "legacy"
         loader.vehicle_radius_meters = 0.2
         trajectory = np.stack(
             [np.linspace(-8.0, 8.0, 25), np.zeros(25)], axis=-1
@@ -497,6 +558,18 @@ class PrivilegedPosteriorTests(unittest.TestCase):
         mask[50, 49:51] = 1.0
         self.assertTrue(
             mask_start_goal_connected(mask, (-4.0, 0.0), (4.0, 0.0))
+        )
+
+    def test_mask_connectivity_accepts_tensor_poses(self):
+        mask = np.ones((120, 120), dtype=np.float32)
+        self.assertTrue(
+            mask_start_goal_connected(
+                mask,
+                torch.tensor([-4.0, 0.0, 0.0]),
+                torch.tensor([4.0, 0.0, 0.0]),
+                bounds=CANONICAL_OUTPUT_BOUNDS,
+                resolution=CANONICAL_MAP_CONFIG.resolution,
+            )
         )
 
     def test_forbidden_distance_has_gradient_signal_inside_mask(self):
@@ -568,6 +641,35 @@ class PrivilegedPosteriorTests(unittest.TestCase):
             finite_difference,
             delta=max(1e-3, abs(finite_difference) * 0.03),
         )
+
+    def test_cost_accepts_canonical_mask_grid_separate_from_physical_map(self):
+        physical_info = {
+            "origin": (-1.0, -1.0, -np.pi),
+            "resolution": 0.1,
+            "size": (20, 20, 4),
+        }
+        canonical_info = {
+            "origin": (-1.2, -1.2, -np.pi),
+            "resolution": 0.1,
+            "size": (24, 24, 4),
+        }
+        stability = torch.ones(20, 20, 4)
+        mask = torch.ones(24, 24)
+        trajectory = torch.stack(
+            [torch.linspace(-0.5, 0.5, 20), torch.zeros(20)], dim=-1
+        ).unsqueeze(0)
+        cost = privileged_planning_cost(
+            trajectory,
+            torch.tensor([-0.5, 0.0, 0.0]),
+            torch.tensor([0.5, 0.0, 0.0]),
+            stability,
+            physical_info,
+            mask=mask,
+            mask_trajectory=trajectory,
+            mask_map_info=canonical_info,
+            **_analytic_geometry(trajectory),
+        )
+        self.assertTrue(bool(torch.isfinite(cost)))
 
     def test_signed_mask_sampling_uses_physical_cell_centers(self):
         map_info = {

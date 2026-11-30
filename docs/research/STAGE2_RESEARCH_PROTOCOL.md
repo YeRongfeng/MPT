@@ -63,6 +63,79 @@ baseline、invalid->strict、strict->invalid、单约束 regression、source 路
 距离和 covariance effective rank。超过冻结 regression 上限的模型只能保存为
 `stage2_last.pth`，不得覆盖 `stage2_best.pth`。
 
+### 0.3 2026-08-27 新 Stage 1 上的 MGDA+SGD 执行记录
+
+经明确批准，计划执行一次从头训练链路：先在冻结的组合数据 `240/60` 环境划分上
+训练中点 canonical + UAV mask Stage 1，再以本次 `stage1_best.pth` 初始化
+50,000-update direct-cost 候选。三个未加权目标 `forbidden_region`、`stability`、
+`analytic_curvature` 使用 exact MGDA 合成全参数梯度，并交给无 momentum、无
+weight decay 的 plain SGD 更新，学习率 `1e-5`。
+
+本次运行沿用冻结 validation、单约束 regression、source/condition/environment
+诊断和 best/last 分离规则，final test 保持关闭。它是验证新 Stage 1 表示下训练行为的
+候选运行，不改写 0.1 节的历史未准入结论，也不能在完成和独立 validation 前写成
+正式 Stage 2 结果。唯一输出目录为
+`data/path_meanflow_uav_canonical_mgda_sgd/`。
+
+2026-08-28 的运行审计发现 Stage 2 train/validation 数据集遗漏传递
+`mask_source=uav`，故自动切换后的前 3373 updates 实际使用 legacy mask，并在端点
+mask 校验处退出。该段 checkpoint 不属于当前协议。修正后 Stage 2 显式继承 CLI 的
+UAV source，并以 `uav_observation_local_obstacles_endpoint_yaw_protected_v6` 保证固定
+起终点及 0.5 m yaw 通道在车辆腐蚀后有效；旧轨迹中段仍允许被局部障碍遮挡。原异常
+样本和 2-update MGDA+plain-SGD GPU 预检通过，正式训练从当前 Stage 1 best 重新开始，
+不从作废的 Stage 2 best 续训。
+修正后的 50,000-update 正式运行已于 2026-08-28 16:17 CST 在原输出目录启动；在
+完成前仅属于候选运行证据。
+
+该运行已于 2026-08-28 完成 50,000 updates。所选 checkpoint 的内部固定
+validation 为：task cost `1.56305`、Safe@1 `46.667%`、Safe@K `81.667%`、
+strict-valid `44.583%`；strict-to-invalid `4.709%`、forbidden regression
+`0.252%`、stability regression `1.152%`、curvature regression `3.480%`，均未超过
+冻结的 5% paired-regression 上限。
+
+独立共享 baseline validation 使用 seed `20260817`、60 个冻结环境和 800 个唯一任务，
+单 source 的 Feasible@1 为 `54.375%`。该结果只标记为
+`validation_diagnostic_not_admitted`；它补全候选的验证证据，但在正式 Method 准入
+决定前不改写本文状态，且未访问 protected final test。
+
+首次启动错误地用固定 20 m canonical 画布过滤物理有效样本，已停止且不得作为
+证据。修正方案使用独立 24 m、120 x 120 canonical 画布并保留全部
+`32,000/800` context；物理 stability map 不扩张。修正后的正式训练已于
+2026-08-27 16:46 CST 启动，但在完成 epoch 0 后因表示诊断错误地比较 canonical 与
+physical 航向而退出，且未保存 checkpoint。该诊断已统一到 canonical 帧，真实冻结
+validation batch 的最大端点航向误差为 `4.53e-06 rad`；同一服务于 18:16 CST 从头恢复。
+epoch 3 完成后，经批准中断以修复 `num_workers=0` 的单进程输入瓶颈；共享 epoch 状态
+保证 4 个 persistent workers 仍严格使用 `base_mask_seed + epoch`，真实 mask 在 epoch
+3/4 与原规则逐像素一致。2/4-worker 真实更新预检分别为 `2.19/2.99 updates/s`，服务
+于 22:26 CST 从 epoch 3 checkpoint 恢复。这些仅是执行与吞吐证据，不是结果证据。
+真实样本的 direct-cost 反向预检已同时使用 120 x 120 canonical mask 与
+100 x 100 x 36 物理 stability field 并通过。
+
+### 0.4 2026-08-28 random-interval PMTA 候选运行
+
+经明确批准，新增一次与 0.3 节端点版本配对的 random-interval PMTA 候选运行。
+该运行从同一个 `stage1_best.pth` 初始化，不续接端点 Stage 2；冻结环境划分、固定
+validation source、50,000-update 预算、plain SGD `1e-5`、raw F/S/K exact MGDA
+以及 best/last 选择规则均保持不变。唯一方法变量是训练梯度的构造位置。
+
+每次更新先复制更新前参数，使用 frozen instantaneous field 以 explicit Euler 分别
+积分 `1 -> t` 和 `t -> 0`，每段 4 steps。`t` 按 Stage 1 logit-normal measure
+采样，`r|t` 在 `[0,t]` 上均匀采样，因此 importance weight 为 1。终点 raw F/S/K
+梯度经同一 frozen `t -> 0` flow 的 VJP 传播为 costate，再与 stop-gradient `x_t`
+上的 trainable induced velocity 做负内积；不加入 Stage 1 loss、额外 endpoint
+physical branch、anchor、replay 或 proximal constraint。部署验证仍固定在
+`t=1,r=0` 的 one-step output。
+
+正式形状的 1-update GPU 预检通过。正式服务
+`mpt-stage2-pmta-random-interval-20260828.service` 于 2026-08-28 22:50 CST
+启动，输出目录为
+`data/path_meanflow_uav_canonical_pmta_random_interval_mgda_sgd/`。update-0
+baseline 与端点运行一致：task cost `1.72069`、Safe@1 `36.667%`、strict-valid
+`37.604%`。第一次冻结验证在 update 100 完成：task cost `1.71842`、Safe@1
+`36.667%`、strict-valid `37.7%`、strict-to-invalid `0.3%`；服务随后继续训练。
+这些只证明训练链路已启动并跨过首次验证，不是完成结果，也不构成 Method 准入；
+protected final test 继续关闭。
+
 ## 1. 当前正式状态
 
 当前 Method 为：

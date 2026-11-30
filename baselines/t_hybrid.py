@@ -8,7 +8,10 @@ The shared evaluator scores the resulting path with our hard checks.
 
 from __future__ import annotations
 
+import atexit
 import os
+import re
+import signal
 import subprocess
 import time
 from pathlib import Path
@@ -22,12 +25,13 @@ from map_config import MAP_CONFIG, MAP_RESOLUTION, SAFETY_COST_CONFIG
 REPO = Path(__file__).resolve().parents[1]
 CATKIN_WS = REPO / "baselines" / "t_hybrid_ws"
 DEVEL_SETUP = CATKIN_WS / "devel" / "setup.bash"
-RUNTIME_DIR = CATKIN_WS / "runtime"
+BASE_RUNTIME_DIR = CATKIN_WS / "runtime"
 CLIENT = REPO / "baselines" / "t_hybrid_ros" / "plan_once.py"
 ROS_PYTHON = "/usr/bin/python3"
 NOETIC_SETUP = "/opt/ros/noetic/setup.bash"
 
 _LAUNCH_PROC: Optional[subprocess.Popen] = None
+_TIMING_PATTERN = re.compile(r"TIMING\s+planner_compute_s=(?P<planner>[0-9.eE+-]+)")
 
 # Matches baselines/t_hybrid_cli/include/constants.h
 CELL_SIZE = float(MAP_RESOLUTION)
@@ -140,6 +144,43 @@ def _parse_path(stdout: str) -> np.ndarray:
     return np.asarray(points, dtype=np.float32)
 
 
+def _parse_timings(stdout: str) -> Dict[str, float]:
+    match = _TIMING_PATTERN.search(stdout)
+    if match is None:
+        return {}
+    return {"planner_compute_time_s": float(match.group("planner"))}
+
+
+def _orient_path(path: np.ndarray, start_xy: np.ndarray, goal_xy: np.ndarray) -> np.ndarray:
+    if path.shape[0] < 2:
+        return path
+    start_xy = np.asarray(start_xy, dtype=np.float64)
+    goal_xy = np.asarray(goal_xy, dtype=np.float64)
+    forward_error = float(
+        np.linalg.norm(path[0, :2] - start_xy) + np.linalg.norm(path[-1, :2] - goal_xy)
+    )
+    reverse_error = float(
+        np.linalg.norm(path[0, :2] - goal_xy) + np.linalg.norm(path[-1, :2] - start_xy)
+    )
+    return path[::-1].copy() if reverse_error < forward_error else path
+
+
+def _runtime_dir() -> Path:
+    port = os.environ.get("MPT_ROS_MASTER_PORT")
+    return BASE_RUNTIME_DIR / (f"master_{int(port)}" if port else "default")
+
+
+def _ros_env() -> Dict[str, str]:
+    env = os.environ.copy()
+    env.setdefault("ROS_IP", "127.0.0.1")
+    env.setdefault("ROS_HOSTNAME", "localhost")
+    port = env.get("MPT_ROS_MASTER_PORT")
+    if port:
+        env["ROS_MASTER_URI"] = f"http://localhost:{int(port)}"
+    env.setdefault("ROS_HOME", str(_runtime_dir() / "ros_home"))
+    return env
+
+
 def _ros_command(command: str) -> str:
     parts = [f"source '{NOETIC_SETUP}'"]
     if DEVEL_SETUP.is_file():
@@ -149,6 +190,7 @@ def _ros_command(command: str) -> str:
 
 
 def _run_ros(command: str, **kwargs) -> subprocess.CompletedProcess:
+    kwargs.setdefault("env", _ros_env())
     return subprocess.run(
         ["bash", "-lc", _ros_command(command)],
         **kwargs,
@@ -166,10 +208,13 @@ def _ensure_ros_node(terrain_path: Path) -> Optional[str]:
         return "t_hybrid_ros_not_built"
     if _node_running():
         return None
-    RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
-    log_path = RUNTIME_DIR / "roslaunch.log"
+    runtime_dir = _runtime_dir()
+    runtime_dir.mkdir(parents=True, exist_ok=True)
+    log_path = runtime_dir / "roslaunch.log"
+    port = os.environ.get("MPT_ROS_MASTER_PORT")
+    port_option = f"--port {int(port)} " if port else ""
     launch = (
-        "roslaunch Thybrid_astar path_plan_eval.launch "
+        f"roslaunch {port_option}Thybrid_astar path_plan_eval.launch "
         f"terrain_data:='{terrain_path}' use_rviz:=false"
     )
     with open(log_path, "ab") as log:
@@ -178,7 +223,7 @@ def _ensure_ros_node(terrain_path: Path) -> Optional[str]:
             stdout=log,
             stderr=log,
             start_new_session=True,
-            env=os.environ.copy(),
+            env=_ros_env(),
         )
     deadline = time.time() + 40.0
     while time.time() < deadline:
@@ -188,6 +233,35 @@ def _ensure_ros_node(terrain_path: Path) -> Optional[str]:
             return f"t_hybrid_roslaunch_exit_{_LAUNCH_PROC.returncode}"
         time.sleep(0.5)
     return "t_hybrid_ros_node_timeout"
+
+
+def _shutdown_ros_node() -> None:
+    global _LAUNCH_PROC
+    proc = _LAUNCH_PROC
+    _LAUNCH_PROC = None
+    if proc is None or proc.poll() is not None:
+        return
+    try:
+        os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+        proc.wait(timeout=5.0)
+    except (ProcessLookupError, subprocess.TimeoutExpired):
+        if proc.poll() is None:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+
+
+atexit.register(_shutdown_ros_node)
+
+
+def _timeout_result(info: str, timeout_s: float) -> Dict[str, Any]:
+    _shutdown_ros_node()
+    return {
+        "found": False,
+        "path": None,
+        "expansions": None,
+        "failure_reason": "timeout",
+        "input": info,
+        "planner_compute_time_s": float(timeout_s),
+    }
 
 
 def plan_t_hybrid(task, *, timeout_s: float = 60.0) -> Dict[str, Any]:
@@ -200,9 +274,10 @@ def plan_t_hybrid(task, *, timeout_s: float = 60.0) -> Dict[str, Any]:
             "failure_reason": "missing_map",
             "input": info,
         }
-    RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
-    occ_path = RUNTIME_DIR / "occupancy.txt"
-    terrain_path = RUNTIME_DIR / "terrainData.txt"
+    runtime_dir = _runtime_dir()
+    runtime_dir.mkdir(parents=True, exist_ok=True)
+    occ_path = runtime_dir / "occupancy.txt"
+    terrain_path = runtime_dir / "terrainData.txt"
     write_occupancy(occ_path, task.occupancy)
     write_terrain(terrain_path, task.occupancy, task.elevation, task.normals)
     boot = _ensure_ros_node(terrain_path)
@@ -230,21 +305,18 @@ def plan_t_hybrid(task, *, timeout_s: float = 60.0) -> Dict[str, Any]:
             timeout=timeout_s + 15.0,
         )
     except subprocess.TimeoutExpired:
-        return {
-            "found": False,
-            "path": None,
-            "expansions": None,
-            "failure_reason": "timeout",
-            "input": info,
-        }
-    path = _parse_path(proc.stdout)
+        return _timeout_result(info, timeout_s)
+    path = _orient_path(_parse_path(proc.stdout), task.start[:2], task.goal[:2])
+    timings = _parse_timings(proc.stdout)
     if proc.returncode != 0 or path.shape[0] < 2:
         reason = "no_path"
-        if proc.returncode != 0:
+        if proc.returncode != 0 and "found 0" not in proc.stdout:
             reason = f"t_hybrid_exit_{proc.returncode}"
         if "timeout" in (proc.stderr or ""):
             reason = "timeout"
-        return {
+        if reason == "timeout":
+            return _timeout_result(info, timeout_s)
+        result = {
             "found": False,
             "path": None,
             "expansions": None,
@@ -252,7 +324,24 @@ def plan_t_hybrid(task, *, timeout_s: float = 60.0) -> Dict[str, Any]:
             "input": info,
             "stderr": (proc.stderr or "")[-500:],
         }
-    return {
+        result.update(timings)
+        return result
+    endpoint_tolerance = CELL_SIZE + 1.0e-3
+    if (
+        float(np.linalg.norm(path[0, :2] - task.start[:2])) > endpoint_tolerance
+        or float(np.linalg.norm(path[-1, :2] - task.goal[:2])) > endpoint_tolerance
+    ):
+        result = {
+            "found": False,
+            "path": None,
+            "expansions": None,
+            "failure_reason": "endpoint_position_mismatch",
+            "input": info,
+            "stderr": (proc.stderr or "")[-500:],
+        }
+        result.update(timings)
+        return result
+    result = {
         "found": True,
         "path": path,
         "expansions": int(path.shape[0]),
@@ -261,3 +350,5 @@ def plan_t_hybrid(task, *, timeout_s: float = 60.0) -> Dict[str, Any]:
         "stderr": (proc.stderr or "")[-300:],
         "vehicle_radius_m": SAFETY_COST_CONFIG.vehicle_radius_meters,
     }
+    result.update(timings)
+    return result

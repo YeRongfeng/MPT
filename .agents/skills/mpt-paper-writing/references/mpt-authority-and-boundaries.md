@@ -19,8 +19,10 @@ Use this order when sources disagree:
   traversable terrain support.
 - Keep the boundary-aligned trajectory prior separate from masked terrain
   conditioning.
-- Use general notation such as `n`, `d_y`, `K`, and `M` in Methods. Put concrete
-  implementation counts in Experimental Setup.
+- Use the symbolic dimensions in `METHOD_NOMENCLATURE.md`, including `r` for
+  the number of free path coordinates. Put implementation counts in
+  Experimental Setup. In a derivation, introduce each assumption at the step
+  that uses it and state the range over which the result holds.
 - Define probability paths, velocity objectives, endpoint terms, and
   `J_PMF` before later stages reuse them. Keep curvature regularization
   distinct.
@@ -37,7 +39,7 @@ Use this order when sources disagree:
 - Keep diagnostic, validation, strict OOD, and final-test evidence labels
   separate. Preserve frozen manifests, denominators, seeds, and selection
   rules.
-- Never inspect or use a protected final test merely to improve the paper.
+- Never use a protected final test to select a configuration or improve prose.
 
 ## Deployment boundary
 
@@ -51,8 +53,20 @@ runtime certification, or recovery of instance-specific unobserved terrain.
 
 ## Writing quality
 
-Prefer dense publication prose with explicit subject and object attachment.
-Avoid developer-documentation phrasing, undefined loss labels, generic slogans,
-abstract colons, repetitive sentence openings, and word-count-only shortening.
-Preserve equations, numerical results, limitations, and comparison boundaries
-unless authoritative evidence supports changing them.
+State a supported claim directly. If it reaches beyond the data, narrow the
+population, comparison, or outcome to what was measured. For example, when
+only Oracle Safe@K is available, describe the fraction of tasks with at least
+one passing path among K draws. For Safe@1, count tasks whose first draw
+passes and report the frozen task denominator, as in `posterior_pipeline.py`.
+
+Keep the condition that makes a statement true next to the statement, such
+as hardware and timing boundaries for a latency result. Collect broader
+limitations where they change the interpretation. Keep unfavorable results
+in the comparison and explain them as tradeoffs only when the data establish
+the tradeoff. One measured value can be given with its unit and source.
+
+For tone edits, preserve the direction and strength of comparisons,
+uncertainty, aggregation, numbers, equations, and citations. Use precise
+subjects and verbs. Keep prompts, review history, and instructions about
+omitted material out of the manuscript. For T-RL prose, consult
+`writing/trl_writing_guide.md` and `writing/academic_english_style_guide.md`.

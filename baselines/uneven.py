@@ -1,33 +1,78 @@
-"""Run the original Uneven Planner chain on one shared evaluation task."""
+"""Run the Uneven Planner ROS chain on one shared evaluation task."""
 
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Tuple
 
 import numpy as np
 
-from baselines.export_elevation_pcd import elevation_to_xyz, write_pcd
+from baselines.export_elevation_pcd import elevation_to_dense_xyz, write_pcd
 
 
 REPO = Path(__file__).resolve().parents[1]
 WORKSPACE = REPO / "baselines" / "uneven_planner_ws"
 RUNTIME = REPO / "baselines" / "evaluation_results" / "uneven_runtime"
 LAUNCH = "uneven_baseline_cli plan_once.launch"
+TIMING_PATTERN = re.compile(
+    r"TIMING\s+map_setup_s=(?P<map>[0-9.eE+-]+)\s+"
+    r"planner_compute_s=(?P<planner>[0-9.eE+-]+)"
+)
 
 
-def _runtime_inputs(task) -> tuple[Path, Path]:
+def _runtime_inputs(
+    task,
+    *,
+    mask_mode: str,
+    mask_seed: int,
+    p_mask: float,
+    shared_cache_key: str | None = None,
+) -> Tuple[Path, Path, float]:
     task_dir = RUNTIME / task.environment
     task_dir.mkdir(parents=True, exist_ok=True)
-    pcd_path = task_dir / "elevation.pcd"
-    map_path = task_dir / "empty.map"
+    if mask_mode == "full":
+        stem = "bilinear05_full_observation"
+        point_mask = None
+    elif mask_mode == "partial":
+        probability = format(float(p_mask), ".12g").replace(".", "p")
+        if shared_cache_key is None:
+            stem = (
+                f"bilinear05_path_{int(task.path_id)}_partial_seed_{int(mask_seed)}_"
+                f"p_{probability}"
+            )
+        else:
+            safe_key = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(shared_cache_key))
+            stem = f"bilinear05_shared_{safe_key}_partial_p_{probability}"
+        point_mask = np.asarray(task.mask, dtype=np.float32)
+    else:
+        raise ValueError(
+            "Uneven Planner supports only full or partial observation"
+        )
+    pcd_path = task_dir / f"{stem}.pcd"
+    map_path = task_dir / f"{stem}.map"
     if not pcd_path.is_file():
-        write_pcd(pcd_path, elevation_to_xyz(task.elevation))
-    if not map_path.is_file():
-        map_path.write_text("")
-    return pcd_path, map_path
+        write_pcd(
+            pcd_path,
+            elevation_to_dense_xyz(
+                task.elevation,
+                point_mask,
+                point_spacing=0.05,
+            ),
+        )
+    # Upstream treats an empty, readable map file as a valid cache. A zero-byte
+    # artifact must therefore be absent so the map is actually built from PCD.
+    if map_path.is_file() and map_path.stat().st_size == 0:
+        map_path.unlink()
+    observed = (
+        np.isfinite(task.elevation)
+        if point_mask is None
+        else (np.isfinite(task.elevation) & (point_mask >= 0.5))
+    )
+    observation_fraction = float(observed.mean())
+    return pcd_path, map_path, observation_fraction
 
 
 def _parse_path(stdout: str) -> np.ndarray | None:
@@ -44,12 +89,44 @@ def _parse_path(stdout: str) -> np.ndarray | None:
     return np.asarray(points, dtype=np.float32)
 
 
-def plan_uneven(task, *, timeout_s: float = 180.0) -> Dict[str, Any]:
-    pcd_path, map_path = _runtime_inputs(task)
+def _parse_timings(stdout: str) -> Dict[str, float]:
+    match = TIMING_PATTERN.search(stdout)
+    if match is None:
+        return {}
+    return {
+        "map_setup_time_s": float(match.group("map")),
+        "planner_compute_time_s": float(match.group("planner")),
+    }
+
+
+def _diagnostic_tail(stdout: str, *, lines: int = 20) -> str:
+    return "\n".join(stdout.splitlines()[-int(lines) :])
+
+
+def plan_uneven(
+    task,
+    *,
+    mask_mode: str,
+    mask_seed: int,
+    p_mask: float,
+    timeout_s: float = 180.0,
+    shared_map_cache_key: str | None = None,
+) -> Dict[str, Any]:
+    pcd_path, map_path, observation_fraction = _runtime_inputs(
+        task,
+        mask_mode=mask_mode,
+        mask_seed=mask_seed,
+        p_mask=p_mask,
+        shared_cache_key=shared_map_cache_key,
+    )
+    input_name = f"{mask_mode}_elevation_pcd_uneven_planner_ros_chain"
     start = np.asarray(task.start, dtype=np.float64)
     goal = np.asarray(task.goal, dtype=np.float64)
-    command = [
-        "roslaunch",
+    command = ["roslaunch"]
+    ros_master_port = os.environ.get("MPT_ROS_MASTER_PORT")
+    if ros_master_port:
+        command.extend(["--port", str(int(ros_master_port))])
+    command.extend([
         "uneven_baseline_cli",
         "plan_once.launch",
         f"pcd:={pcd_path}",
@@ -61,10 +138,22 @@ def plan_uneven(task, *, timeout_s: float = 180.0) -> Dict[str, Any]:
         f"goal_y:={goal[1]}",
         f"goal_yaw:={goal[2]}",
         "samples:=200",
-    ]
+        (
+            "unknown_distance_threshold:=0.15"
+            if mask_mode == "partial"
+            else "unknown_distance_threshold:=-1.0"
+        ),
+        (
+            "write_map_cache:=true"
+            if mask_mode == "full" or shared_map_cache_key is not None
+            else "write_map_cache:=false"
+        ),
+    ])
     env = os.environ.copy()
     env.setdefault("ROS_IP", "127.0.0.1")
     env.setdefault("ROS_HOSTNAME", "localhost")
+    if ros_master_port:
+        env["ROS_MASTER_URI"] = f"http://localhost:{int(ros_master_port)}"
     env.setdefault("ROS_HOME", str(REPO / "baselines" / "ros_home"))
     env["CMAKE_PREFIX_PATH"] = f"{WORKSPACE / 'devel'}:{env.get('CMAKE_PREFIX_PATH', '')}"
     env["ROS_PACKAGE_PATH"] = f"{WORKSPACE / 'src'}:{env.get('ROS_PACKAGE_PATH', '')}"
@@ -80,27 +169,50 @@ def plan_uneven(task, *, timeout_s: float = 180.0) -> Dict[str, Any]:
             check=False,
         )
     except subprocess.TimeoutExpired:
+        if map_path.is_file():
+            map_path.unlink()
         return {
             "found": False,
             "path": None,
             "expansions": None,
             "failure_reason": "timeout",
-            "input": "full_elevation_pcd_original_uneven_ros_chain",
+            "input": input_name,
+            "observation_fraction": observation_fraction,
         }
 
     path = _parse_path(completed.stdout)
+    timings = _parse_timings(completed.stdout)
     if completed.returncode != 0 or path is None:
-        return {
+        if "FAILURE no_frontend_path" in completed.stdout:
+            failure_reason = "no_frontend_path"
+        elif "FAILURE invalid_frontend_path" in completed.stdout:
+            failure_reason = "invalid_frontend_path"
+        elif "FAILURE optimizer_status=" in completed.stdout:
+            failure_reason = "optimizer_failure"
+        elif "process has died" in completed.stdout:
+            failure_reason = "ros_node_died"
+        elif completed.returncode != 0:
+            failure_reason = f"ros_exit_{completed.returncode}"
+        else:
+            failure_reason = "no_path_output"
+        result = {
             "found": False,
             "path": None,
             "expansions": None,
-            "failure_reason": f"ros_exit_{completed.returncode}",
-            "input": "full_elevation_pcd_original_uneven_ros_chain",
+            "failure_reason": failure_reason,
+            "input": input_name,
+            "observation_fraction": observation_fraction,
+            "diagnostic_tail": _diagnostic_tail(completed.stdout),
         }
-    return {
+        result.update(timings)
+        return result
+    result = {
         "found": True,
         "path": path,
         "expansions": int(path.shape[0]),
         "failure_reason": None,
-        "input": "full_elevation_pcd_original_uneven_ros_chain",
+        "input": input_name,
+        "observation_fraction": observation_fraction,
     }
+    result.update(timings)
+    return result

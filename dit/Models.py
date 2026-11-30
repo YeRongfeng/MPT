@@ -1002,6 +1002,7 @@ class PathDiffusionTransformer(nn.Module):
         'dropout',
         'coordinate_scale',
         'map_channels',
+        'map_norm',
         'use_radial_output',
     })
 
@@ -1015,6 +1016,7 @@ class PathDiffusionTransformer(nn.Module):
         coordinate_scale=MAP_HALF_EXTENT,
         map_channels=4,
         use_radial_output=False,
+        map_norm='batch',
     ):
         """初始化轨迹 MeanFlow。
 
@@ -1032,6 +1034,15 @@ class PathDiffusionTransformer(nn.Module):
         super().__init__()
         self.coordinate_scale = float(coordinate_scale)
         self.map_channels = int(map_channels)
+        if map_norm not in ('batch', 'group'):
+            raise ValueError("map_norm must be 'batch' or 'group'")
+
+        def normalization(channels):
+            if map_norm == 'batch':
+                return nn.BatchNorm2d(channels)
+            groups = next(g for g in range(min(8, channels), 0, -1) if channels % g == 0)
+            return nn.GroupNorm(groups, channels)
+
         self.use_radial_output = bool(use_radial_output)
         if self.coordinate_scale <= 0.0:
             raise ValueError("coordinate_scale must be positive")
@@ -1045,34 +1056,34 @@ class PathDiffusionTransformer(nn.Module):
         # 显存优化：训练时对DiT主干启用梯度检查点
         self.use_gradient_checkpoint = True
         
-        # ========== 地图CNN特征提取（多尺度KV）==========
+        # 第三个池化层后保留一张空间特征图，供地图引导查询读取。
         self.map_fe_block1 = nn.Sequential(
             nn.Conv2d(self.map_channels, d_model//8, kernel_size=3, padding=1),
-            nn.BatchNorm2d(d_model//8),
+            normalization(d_model//8),
             nn.ReLU(),
-            nn.MaxPool2d(2),  # 50×50
+            nn.MaxPool2d(2),
         )
 
         self.map_fe_block2 = nn.Sequential(
             nn.Conv2d(d_model//8, d_model//4, kernel_size=3, padding=1),
-            nn.BatchNorm2d(d_model//4),
+            normalization(d_model//4),
             nn.ReLU(),
-            nn.MaxPool2d(2),  # 25×25
+            nn.MaxPool2d(2),
         )
 
         self.map_fe_block3 = nn.Sequential(
             nn.Conv2d(d_model//4, d_model//2, kernel_size=3, padding=1),
-            nn.BatchNorm2d(d_model//2),
+            normalization(d_model//2),
             nn.ReLU(),
-            nn.MaxPool2d(2),  # 12×12
+            nn.MaxPool2d(2),
         )
 
         self.map_fe_block4 = nn.Sequential(
             nn.Conv2d(d_model//2, d_model, kernel_size=3, padding=1),
-            nn.BatchNorm2d(d_model),
+            normalization(d_model),
             nn.ReLU(),
             nn.Conv2d(d_model, d_model, kernel_size=3, padding=1),
-            nn.BatchNorm2d(d_model),
+            normalization(d_model),
             nn.ReLU(),
         )
 
@@ -1081,8 +1092,7 @@ class PathDiffusionTransformer(nn.Module):
         self.dropout = nn.Dropout(p=dropout)
         
         # ========== Implicit Guidance Encoder ==========
-        # 用非逐点噪声的 progress/task/time/summary queries 读取 normal map，
-        # 得到与 22 个 44D state tokens 对齐的隐式 guidance tokens。
+        # 起终位姿、时间和路径进度构成 22 个查询，分别读取编码后的地图。
         self.guidance_encoder = ImplicitGuidanceEncoder(
             d_model=d_model,
             n_heads=n_heads,
@@ -1136,19 +1146,7 @@ class PathDiffusionTransformer(nn.Module):
         
         self.layer_norm = nn.LayerNorm(d_model, eps=1e-6)
         
-        # ========== 解耦预测头设计 ==========
-        # 注意：final_norm 使用 elementwise_affine=False 会阻断梯度流
-        # main_pred 内部已有 LayerNorm，不需要额外的归一化层
-        # self.final_norm = nn.LayerNorm(d_model, elementwise_affine=False, eps=1e-6)
-        
-        # 主预测头（dit_blocks前已有LayerNorm，无需重复）
-        # self.main_pred = nn.Sequential(
-        #     nn.Linear(d_model, d_model // 2),
-        #     nn.GELU(),
-        #     nn.Dropout(dropout),
-        #     nn.Linear(d_model // 2, 2)  # (x, y)
-        # )
-        
+        # 前向用 self.layer_norm 归一化最后一层路径特征，再由此预测头输出二维自由坐标。
         self.main_pred = nn.Sequential(
             nn.Linear(d_model, d_model // 2),
             nn.GELU(),
@@ -1361,12 +1359,11 @@ class PathDiffusionTransformer(nn.Module):
         return_features=False,
     ):
         """
-        扩散模型前向传播（解耦数据流版本）- Rectified Flow
-        
-        【数据流架构】
-        1. Path Tokens (x): 作为Query在DiT主干中流动并不断更新
-        2. Map Tokens: 作为Key/Value在Cross-Attention中被查询（保持不变）
-        3. Condition (c): Time + Start + Goal 融合后通过AdaLN调制每一层
+        由带噪路径、地图和起终位姿预测目标路径的自由坐标。
+
+        引导编码器先用 22 个路径进度查询读取空间地图特征。每层 DiT 的
+        路径 token 随后读取这 22 个引导向量。时间 t、区间长度 t-r 和
+        起终位姿通过 AdaLN 调制各层。
         
         Args:
             map_input: (B, 4, H, W)，前三通道为法向量/遮挡高斯噪声，
@@ -1374,6 +1371,7 @@ class PathDiffusionTransformer(nn.Module):
             noisy_path: (B,22,2) 加噪后的自由路径坐标
             timestep: (B,) 连续时间步 t ∈ [0, 1]
                      t=0: 纯数据, t=1: 纯噪声
+            timestep_r: (B,) MeanFlow 区间下界 r
             start_pose: (B, 4) 起点坐标 (x,y,cos(θ),sin(θ)) - 已归一化
             goal_pose: (B, 4) 终点坐标 (x,y,cos(θ),sin(θ)) - 已归一化
             
@@ -1387,13 +1385,13 @@ class PathDiffusionTransformer(nn.Module):
                 f"{tuple(map_input.shape)}"
             )
         
-        # ========== 1. 编码地图 (Context, 单尺度25x25 KV) ==========
-        feat_50 = self.map_fe_block1(map_input)           # (B, d_model//8, 50, 50)
-        feat_25 = self.map_fe_block2(feat_50)             # (B, d_model//4, 25, 25)
-        feat_12 = self.map_fe_block3(feat_25)             # (B, d_model//2, 12, 12)
-        feat_12 = self.map_fe_block4(feat_12)             # (B, d_model, 12, 12)
+        # 三次池化，120×120 的训练输入对应 15×15 个地图 token。
+        feat_50 = self.map_fe_block1(map_input)
+        feat_25 = self.map_fe_block2(feat_50)
+        feat_12 = self.map_fe_block3(feat_25)
+        feat_12 = self.map_fe_block4(feat_12)
 
-        map_tokens = self.reorder_dims(feat_12)           # (B, 144, D)
+        map_tokens = self.reorder_dims(feat_12)
         map_tokens = self.map_position_enc(map_tokens, conv_shape=feat_12.shape[-2:])
         
         # ========== 2. 编码 22×2 自由路径坐标 (Query Sequence) ==========
@@ -1431,6 +1429,12 @@ class PathDiffusionTransformer(nn.Module):
             h_emb=h_emb
         )
 
+        location_logits = None
+        if getattr(self, "location_conditioner", None) is not None:
+            location_tokens, location_logits = self.location_conditioner(
+                feat_25, start_pose, goal_pose, guidance_tokens.size(1), raw_map=map_input)
+            guidance_tokens = guidance_tokens + location_tokens
+
         # ========== 5. DiT Blocks（解耦数据流） ==========
         # x (Query): combined tokens，在主干中不断更新
         # guidance_tokens (Key/Value): 轨迹进度对齐的隐式地图引导
@@ -1454,6 +1458,7 @@ class PathDiffusionTransformer(nn.Module):
                 "path_tokens": x,
                 "guidance_tokens": guidance_tokens,
                 "map_tokens": map_tokens,
+                **({"location_logits": location_logits} if location_logits is not None else {}),
             }
         return state
     
@@ -1902,9 +1907,8 @@ class PathDiffusionTransformer(nn.Module):
         return geometry["position"]
 
 
-# Canonical production model name. The subclass does not add parameters or
-# change computation; it only separates the current Path MeanFlow method from
-# unrelated diffusion-era baselines that still import the legacy class name.
+# The default model retains the original Stage 1 computation. Experimental
+# path conditioners and decoders are constructed only when explicitly selected.
 class CompactAttention(nn.Module):
     """Explicit multi-head attention compatible with torch.func.jvp."""
 
@@ -3896,11 +3900,37 @@ class AdditiveCapacityMatchedTokenAlignedSpatialPathMeanFlowTransformer(
         self.condition_fusion = "additive_half_width"
 
 
-# Canonical production model name. The subclass does not add parameters or
-# change computation; it only separates the current Path MeanFlow method from
-# unrelated diffusion-era baselines that still import the legacy class name.
+# The default generator keeps its original output. Decoder variants are
+# recorded in model_args so training and one-step inference share the head.
 class PathMeanFlowTransformer(PathDiffusionTransformer):
-    pass
+    CONFIG_KEYS = PathDiffusionTransformer.CONFIG_KEYS | {"trajectory_decoder", "location_conditioning", "location_raw_map"}
+
+    def __init__(self, *args, trajectory_decoder=None, location_conditioning=False, location_raw_map=False, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.terrain_decoder = None
+        self.location_conditioner = None
+        if location_conditioning:
+            from dit.terrain_location import RouteLocationConditioner
+            width = self.layer_norm.normalized_shape[0]
+            self.location_conditioner = RouteLocationConditioner(
+                width // 4, width, raw_map_channels=self.map_channels if location_raw_map else 0)
+        if trajectory_decoder is not None:
+            if trajectory_decoder not in ("terrain_location_ends_v1", "terrain_location_calibrated_v1", "joint_ends_v1"):
+                raise ValueError(f"Unknown trajectory decoder {trajectory_decoder!r}")
+            if self.map_channels != 4 or self.coordinate_scale != 12.0 or self.use_radial_output:
+                raise ValueError("The forest location decoder requires the canonical 24 m, four-channel input")
+            from dit.terrain_location import TerrainLocationDecoder
+            self.terrain_decoder = TerrainLocationDecoder(
+                calibrated_location=trajectory_decoder == "terrain_location_calibrated_v1",
+                joint_ends=trajectory_decoder == "joint_ends_v1")
+
+    def forward(self, map_input, noisy_path, timestep, timestep_r, start_pose, goal_pose, return_features=False, *, route_only=False):
+        output = super().forward(map_input, noisy_path, timestep, timestep_r, start_pose, goal_pose, return_features)
+        if self.terrain_decoder is None or route_only:
+            return output
+        state = output[0] if return_features else output
+        state = self.terrain_decoder(self, state, map_input, timestep, start_pose, goal_pose)
+        return (state, output[1]) if return_features else state
 
 
 class CostConditionedPathDiffusionTransformer(PathDiffusionTransformer):

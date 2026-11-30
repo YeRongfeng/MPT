@@ -1,0 +1,22 @@
+<launch>
+  <arg name="runtime_root" default="$(find mpt_path_planner)/../../.." />
+  <arg name="checkpoint" />
+  <arg name="python" default="python3" />
+  <arg name="device" default="cpu" />
+  <arg name="num_candidates" default="16" />
+  <arg name="curvature_limit" default="1.6" />
+  <arg name="map_topic" default="/full_grid_map" />
+  <arg name="path_topic" default="/mpt/global_path" />
+  <node pkg="mpt_path_planner" type="path_meanflow_node.py" name="path_meanflow"
+        launch-prefix="$(arg python)" output="screen" required="true">
+    <env name="MPT_RUNTIME_ROOT" value="$(arg runtime_root)" />
+    <param name="checkpoint" value="$(arg checkpoint)" />
+    <param name="device" value="$(arg device)" />
+    <param name="num_candidates" value="$(arg num_candidates)" />
+    <param name="curvature_limit" value="$(arg curvature_limit)" />
+    <param name="threads" value="1" />
+    <param name="seed" value="20260831" />
+    <param name="map_topic" value="$(arg map_topic)" />
+    <param name="path_topic" value="$(arg path_topic)" />
+  </node>
+</launch>

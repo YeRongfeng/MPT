@@ -9,6 +9,46 @@ import numpy as np
 from scipy.interpolate import BSpline
 
 
+def cubic_curvature_extrema(controls, knots):
+    """Return parameters covering every curvature peak of a regular planar cubic spline.
+
+    On each span, A = cross(velocity, acceleration) and S = velocity squared.
+    Interior extrema of signed curvature satisfy 2 A' S - 3 A S' = 0. Breaks
+    must also be tested since the derivative of curvature can jump there.
+    """
+    from numpy.polynomial import polynomial as poly
+
+    xy = np.asarray(controls, dtype=np.float64)
+    curve = BSpline(knots, xy - xy[0], 3)
+    velocity = curve.derivative()
+    edges = np.unique(knots)
+    edge_velocity = velocity(edges)
+    mid_velocity = velocity((edges[:-1] + edges[1:]) / 2)
+    candidates = list(edges)
+    for i, width in enumerate(np.diff(edges)):
+        # Write v = c + bz + az² in local span coordinates z in [0,1].
+        c, end = edge_velocity[i:i + 2]
+        a = 2 * (end + c - 2 * mid_velocity[i])
+        b = end - c - a
+        turn = [np.cross(c, b), 2 * np.cross(c, a), np.cross(b, a)]
+        squared_speed = [c @ c, 2 * (c @ b), b @ b + 2 * (c @ a), 2 * (b @ a), a @ a]
+        speed_derivative = poly.polyder(squared_speed)
+        stationary = poly.polysub(2 * poly.polymul(poly.polyder(turn), squared_speed),
+                                  3 * poly.polymul(turn, speed_derivative))
+        # Speed minima also expose a stationary point of the path itself.
+        for coefficients in (stationary, speed_derivative):
+            roots = poly.polyroots(coefficients)
+            inside = (abs(roots.imag) < 1e-8) & (roots.real > 0) & (roots.real < 1)
+            candidates.extend(edges[i] + width * roots.real[inside])
+    parameters = np.unique(candidates)
+    v, acc = velocity(parameters), curve.derivative(2)(parameters)
+    speed = np.linalg.norm(v, axis=1)
+    curvature = np.full(len(parameters), np.inf)
+    np.divide(np.abs(v[:, 0]*acc[:, 1] - v[:, 1]*acc[:, 0]), speed**3,
+              out=curvature, where=speed > 1e-12)
+    return parameters, curvature
+
+
 # ==========================================
 # 核心：基于矩阵的B样条拟合（最小二乘）
 # ==========================================

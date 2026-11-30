@@ -5,6 +5,7 @@ Stage 1 训练条件 Path MeanFlow。Stage 2 从 Stage 1 checkpoint 继续训练
 """
 
 import argparse
+import math
 
 from map_config import MAP_CONFIG, SAFETY_COST_CONFIG
 from posterior_pipeline import run_workflow
@@ -33,6 +34,10 @@ def build_parser():
     )
     parser.add_argument("--dataFolder", default=str(MAP_CONFIG.dataset_root))
     parser.add_argument(
+        "--data_protocol", choices=("legacy", "scout"), default="legacy",
+        help="scout uses physical normals, transferred audited controls, whole-body visibility and 3-D endpoint costs.",
+    )
+    parser.add_argument(
         "--fileDir",
         default="data/boundary_constrained_path_meanflow_v1",
         help=(
@@ -50,16 +55,16 @@ def build_parser():
         default=0.5,
         help=(
             "样本级 Bernoulli 加 mask 的概率（不是逐像素概率）；"
-            "采样为 0 时使用全 1 mask。"
+            "uav_forest 在全观测分支仍以 0.85 概率放置树林障碍；p_mask=0 关闭增强。"
         ),
     )
     parser.add_argument(
         "--mask_source",
-        choices=("uav", "legacy"),
+        choices=("uav", "uav_forest", "legacy"),
         default="uav",
         help=(
             "Stage 1 mask source: uav=continuous accumulated nadir-LiDAR "
-            "footprints plus local circular obstacles; legacy=old ellipses."
+            "footprints plus local circular obstacles; uav_forest=forest_v2; legacy=old ellipses."
         ),
     )
     parser.add_argument(
@@ -71,8 +76,25 @@ def build_parser():
 
     # Stage 1：示范轨迹 MeanFlow。
     parser.add_argument("--resume", default=None)
+    parser.add_argument(
+        '--stage1_init_checkpoint', default=None,
+        help='Stage 1 warm-start weights only; reset optimizer, epoch and best loss.',
+    )
+    parser.add_argument(
+        '--stage1_save_epoch_checkpoints', action='store_true',
+        help='Keep each Stage-1 epoch checkpoint for training diagnostics.',
+    )
     parser.add_argument("--stage1_epochs", type=int, default=20)
     parser.add_argument("--stage1_lr", type=float, default=1e-4)
+    parser.add_argument("--stage1_flow_v2", action="store_true",
+                        help="Use bounded MeanFlow times, instantaneous anchors and adaptive weighting.")
+    parser.add_argument("--stage1_endpoint_weight", type=float, default=0.25,
+                        help="Endpoint MSE weight for --stage1_flow_v2.")
+    parser.add_argument("--map_norm", choices=("batch", "group"), default="batch")
+    parser.add_argument("--stage1_location_raw_map", action="store_true",
+                        help="Sample the original map at the route conditioner's grid points.")
+    parser.add_argument('--stage1_target_fit', choices=('legacy', 'constrained'), default='legacy',
+        help='constrained: lazy joint-constrained targets with cached audits and rejection at collation')
     parser.add_argument(
         "--stage1_max_updates",
         type=int,
@@ -109,6 +131,16 @@ def build_parser():
             "legacy_random 保留旧训练的逐次非确定噪声。"
         ),
     )
+    parser.add_argument("--stage1_location_conditioning", action="store_true",
+                        help="Feed the predicted lateral distributions to the trajectory generator.")
+    parser.add_argument("--stage1_location_weight", type=float, default=0.,
+                        help="Weight of expert location supervision in the same Stage 1 update.")
+    parser.add_argument("--stage1_joint_end_geometry", action="store_true",
+                        help="Train the 1.6/m endpoint spline decoder jointly with the forest generator.")
+    parser.add_argument("--stage1_adjacent_curvature_weight", type=float, default=0.,
+                        help="Weight of the forest end-refit curvature loss on the final one-step trajectory.")
+    parser.add_argument("--stage1_preserve_route", action="store_true",
+                        help="Fit route imitation and anchored endpoint geometry in the same update with separate gradients.")
     parser.add_argument(
         "--stage1_endpoint_curvature_weight",
         type=float,
@@ -132,14 +164,26 @@ def build_parser():
     )
     parser.add_argument("--noise_invariance_draws", type=int, default=4)
 
-    # Stage 2：在部署点直接反传 privileged task cost。
+    # Stage 2：端点 direct cost，或随机 MeanFlow 区间 PMTA。
     parser.add_argument("--prior_checkpoint", default=None)
     parser.add_argument(
         "--stage2_resume",
         default=None,
-        help="direct-cost Stage 2 的 resume-capable stage2_last.pth。",
+        help="所选 Stage 2 objective 的 resume-capable stage2_last.pth。",
     )
     parser.add_argument("--stage2_epochs", type=int, default=3)
+    parser.add_argument("--stage2_mgda_normalize", action="store_true",
+                        help="Solve direct-endpoint MGDA and update using unit objective gradients.")
+    parser.add_argument(
+        "--stage2_objective",
+        choices=("direct_endpoint", "pmta_random_interval"),
+        default="direct_endpoint",
+        help=(
+            "direct_endpoint 保留既有部署端点 cost 反传；"
+            "pmta_random_interval 使用 frozen induced flow、VJP costate 和"
+            "随机 MeanFlow 区间监督。"
+        ),
+    )
     parser.add_argument(
         "--stage2_use_mgda",
         action=argparse.BooleanOptionalAction,
@@ -258,11 +302,39 @@ def build_parser():
         default=0.05,
         help="paired validation 中每个 hard validity regression 的最大比例。",
     )
+    parser.add_argument(
+        "--stage2_pmta_flow_steps",
+        type=int,
+        default=4,
+        help=(
+            "PMTA frozen instantaneous flow 在 1->t 和 t->0 两段各自使用的"
+            " Euler steps。"
+        ),
+    )
 
+    parser.add_argument('--stage2_curvature_limit', type=float, default=None,
+        help='Explicit Stage2 cost/evaluation curvature cap; leaves Stage1 targets and global defaults unchanged.')
     return parser
 
 
 def validate_args(args):
+    if args.stage1_location_raw_map and not args.stage1_location_conditioning:
+        raise ValueError("--stage1_location_raw_map requires --stage1_location_conditioning")
+    if args.stage1_flow_v2 and not (math.isfinite(args.stage1_endpoint_weight) and args.stage1_endpoint_weight >= 0):
+        raise ValueError("--stage1_endpoint_weight must be finite and nonnegative")
+    if args.stage2_mgda_normalize and (not args.stage2_use_mgda or args.stage2_objective != "direct_endpoint"):
+        raise ValueError("--stage2_mgda_normalize requires --stage2_use_mgda and direct_endpoint")
+    curvature_override = getattr(args, 'stage2_curvature_limit', None)
+    if curvature_override is not None:
+        if not math.isfinite(curvature_override) or curvature_override <= 0:
+            raise ValueError('--stage2_curvature_limit must be finite and positive')
+        if args.workflow != 'stage2' or args.stage2_objective != 'direct_endpoint' or args.data_protocol != 'legacy':
+            raise ValueError('--stage2_curvature_limit applies to legacy direct-endpoint Stage2 only')
+    if getattr(args, "data_protocol", "legacy") == "scout":
+        if args.workflow != "stage1" and args.stage2_objective != 'direct_endpoint':
+            raise ValueError("Scout supports endpoint Stage 2 only; random-interval training remains shelved")
+        if args.fileDir == "data/boundary_constrained_path_meanflow_v1":
+            raise ValueError("Scout retraining requires --fileDir pointing to a new Scout output directory")
     if args.batchSize <= 0:
         raise ValueError("--batchSize 必须为正数")
     if args.max_contexts is not None and args.max_contexts <= 0:
@@ -303,16 +375,19 @@ def validate_args(args):
     if args.stage2_max_updates is not None and args.stage2_max_updates <= 0:
         raise ValueError("--stage2_max_updates 必须为正数")
     if args.workflow in {"stage2", "full"}:
+        if args.stage2_pmta_flow_steps <= 0:
+            raise ValueError("--stage2_pmta_flow_steps 必须为正数")
+        if (
+            args.stage2_objective == "pmta_random_interval"
+            and not args.stage2_use_mgda
+        ):
+            raise ValueError("PMTA Stage 2 当前协议要求启用 --stage2_use_mgda")
         if not 0.0 <= args.stage2_p_mask <= 1.0:
             raise ValueError("--stage2_p_mask 必须在 [0,1]")
         if args.stage2_train_environments <= 0:
             raise ValueError("--stage2_train_environments 必须为正数")
         if args.stage2_validation_environments <= 0:
             raise ValueError("--stage2_validation_environments 必须为正数")
-        if args.stage2_train_environments > MAP_CONFIG.expected_environments:
-            raise ValueError(
-                "Stage 2 train 环境数量超过 dataFolder/train 的配置数量"
-            )
         if args.stage2_validation_contexts > args.stage2_validation_environments:
             raise ValueError(
                 "当前 Stage 2 每个 validation environment 只选一个 context，"
@@ -335,6 +410,8 @@ def validate_args(args):
 
 def main():
     args = build_parser().parse_args()
+    if args.resume and args.stage1_init_checkpoint:
+        raise ValueError('--resume and --stage1_init_checkpoint are mutually exclusive')
     validate_args(args)
     run_workflow(args)
 

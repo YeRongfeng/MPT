@@ -1,0 +1,7 @@
+<library path="lib/libmpt_path_meanflow_global_planner">
+  <class name="mpt_path_planner/PathMeanFlowGlobalPlanner"
+         type="mpt_path_planner::PathMeanFlowGlobalPlanner"
+         base_class_type="nav_core::BaseGlobalPlanner">
+    <description>Request a newly generated path for the start and goal supplied by move_base.</description>
+  </class>
+</library>

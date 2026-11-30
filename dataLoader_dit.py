@@ -28,6 +28,9 @@ from boundary_constrained_path import (
     BoundaryConstrainedPathRepresentation,
 )
 from map_config import (
+    CANONICAL_BOUNDS,
+    CANONICAL_MAP_CONFIG,
+    CANONICAL_RESOLUTION,
     DENSE_TRAJECTORY_POINTS,
     MAP_BOUNDS,
     MAP_CONFIG,
@@ -36,8 +39,19 @@ from map_config import (
     MAP_RESOLUTION,
     MAP_YAW_BINS,
     SAFETY_COST_CONFIG,
+    STABILITY_MAP_FILENAME,
+)
+from path_inputs import (
+    MASK_NOISE_SEED_OFFSET,
+    MASK_NOISE_STD,
+    build_masked_normal_input,
+    erode_mask_for_vehicle,
 )
 from uav_mask import generate_uav_observation_mask
+from geometry.canonicalization import (
+    canonicalize_map,
+    canonicalize_trajectory,
+)
 
 # 添加兼容性处理
 import sys
@@ -69,9 +83,9 @@ MAX_POSITIVE_ANCHORS = max_anchors_per_axis * max_anchors_per_axis  # 理论最�
 # Stability caches are part of the physical-label contract, not merely a
 # performance optimization.  Bump this token whenever normal orientation,
 # array axes, ESDF construction, or continuous sampling semantics change.
-STABILITY_MAP_FORMAT_VERSION = 3
+STABILITY_MAP_FORMAT_VERSION = 4
 STABILITY_MAP_SEMANTIC_VERSION = (
-    "yaw_esdf_hwy_upward_nz_no_transpose_cell_center_xy_uniform_v3"
+    "yaw_esdf_hwy_decoded_full_normal_world_xy_rectangle_v5"
 )
 
 
@@ -107,6 +121,13 @@ def stability_cache_is_compatible(
             == STABILITY_MAP_SEMANTIC_VERSION
             and str(cached["source_map_sha256"].item())
             == str(source_map_sha256)
+            and np.allclose(
+                cached["stability_geometry_meters"],
+                [SAFETY_COST_CONFIG.stability_h_meters,
+                 SAFETY_COST_CONFIG.stability_a_meters,
+                 SAFETY_COST_CONFIG.stability_b_meters],
+                rtol=0.0, atol=1e-12,
+            )
             and int(cached["yaw_bins"].item()) == int(yaw_bins)
             and np.isclose(
                 float(cached["voxel_size_xy"].item()),
@@ -126,13 +147,21 @@ def stability_cache_is_compatible(
 
 # 被 mask 挡住的法向量使用全局小方差高斯噪声；训练动态采样，验证固定。
 # 固定偏移用于让 mask 形状与验证噪声彼此独立。
-MASK_NOISE_SEED_OFFSET = 7_919
 MASK_INPUT_SEMANTICS = "stage1_uav_observation_mask_gaussian_v1"
 MASK_GENERATION_SEMANTICS = "uav_footprint_observation_circle_obstacles_v1"
+FOREST_MASK_GENERATION_SEMANTICS = "uav_footprint_observation_forest_obstacles_v2"
 STAGE2_MASK_GENERATION_SEMANTICS = (
-    "informed_ellipse_two_stage_obstacle_curriculum_segment_aware_v5"
+    "uav_observation_local_obstacles_endpoint_yaw_protected_v6"
 )
-MASK_NOISE_STD = 0.25
+
+# All model-facing tensors use this deterministic task-centric raster frame.
+# Stability fields intentionally remain in the source physical frame.
+CANONICALIZATION_SEMANTICS = "task_midpoint_frame_padded_raster_v3"
+CANONICAL_MASK_COMPOSITION_SEMANTICS = (
+    "support_valid_intersection_configuration_source_and_uav_v2"
+)
+CANONICAL_OUTPUT_BOUNDS = CANONICAL_BOUNDS
+CANONICAL_SAMPLE_POLICY_SEMANTICS = "all_physical_samples_no_canonical_filter_v1"
 
 # 不完整地图允许大面积缺失，但必须保留类似 Informed RRT 的示范椭圆；
 # 主动障碍随后只在轨迹中段局部挖去。
@@ -155,32 +184,6 @@ def normalize_mask(mask, shape, source="mask"):
     if not np.all(np.isfinite(value)):
         raise ValueError(f"{source} 含 NaN/Inf")
     return (value > 0.5).astype(np.float32)
-
-
-def build_masked_normal_input(normals, mask, seed=None, noise_std=MASK_NOISE_STD):
-    """构造四通道输入；mask=0 处法向量替换为 N(0,noise_std²)。
-
-    ``seed=None`` 用于训练，每次访问动态重采样；传入固定 seed 用于验证、
-    测试和可视化，保证相同样本可复现。
-    """
-    normals = np.asarray(normals, dtype=np.float32)
-    mask = np.asarray(mask, dtype=np.float32)
-    if normals.ndim != 3 or normals.shape[-1] != 3:
-        raise ValueError(f"normals 应为 (H,W,3)，实际为 {normals.shape}")
-    if mask.shape != normals.shape[:2]:
-        raise ValueError(
-            f"mask 应为 {normals.shape[:2]}，实际为 {mask.shape}"
-        )
-    mask = (mask > 0.5).astype(np.float32)
-    if noise_std <= 0.0:
-        raise ValueError("noise_std 必须为正数")
-    # seed=None 时每次访问动态重采样；显式 seed 用于验证和测试复现。
-    rng = np.random.default_rng(None if seed is None else np.uint64(seed))
-    gaussian = rng.normal(
-        0.0, float(noise_std), size=normals.shape
-    ).astype(np.float32)
-    masked_normals = np.where(mask[..., None] > 0.5, normals, gaussian)
-    return np.concatenate([masked_normals, mask[..., None]], axis=-1)
 
 
 def fit_demo_bspline_control_points(
@@ -450,29 +453,6 @@ def dense_demo_bspline(
     ).astype(np.float32)
 
 
-def erode_mask_for_vehicle(
-    mask,
-    *,
-    vehicle_radius_meters=SAFETY_COST_CONFIG.vehicle_radius_meters,
-    resolution=MAP_RESOLUTION,
-):
-    """把几何 mask 转成车辆中心可行的配置空间 mask。"""
-    from scipy.ndimage import binary_erosion
-
-    mask = np.asarray(mask, dtype=np.float32) > 0.5
-    radius_pixels = int(np.ceil(float(vehicle_radius_meters) / float(resolution)))
-    if radius_pixels <= 0:
-        return mask.astype(np.float32)
-    yy, xx = np.mgrid[
-        -radius_pixels : radius_pixels + 1,
-        -radius_pixels : radius_pixels + 1,
-    ]
-    footprint = np.square(xx) + np.square(yy) <= radius_pixels**2
-    # 地图外边界由独立 box cost 处理；这里只膨胀 mask 内部遮挡。
-    eroded = binary_erosion(mask, structure=footprint, border_value=1)
-    return eroded.astype(np.float32)
-
-
 def _sample_trajectory_for_mask(trajectory_xy, *, spacing_m=None):
     """按固定物理间隔生成有序折线样本，端点和每个折点均保留。"""
     points = np.asarray(trajectory_xy, dtype=np.float32)[..., :2]
@@ -483,51 +463,130 @@ def _sample_trajectory_for_mask(trajectory_xy, *, spacing_m=None):
     if float(spacing_m) <= 0.0:
         raise ValueError("spacing_m 必须为正数")
 
-    dense = [points[:1]]
-    for start, end in zip(points[:-1], points[1:]):
-        distance = float(np.linalg.norm(end - start))
-        steps = max(1, int(np.ceil(distance / float(spacing_m))))
-        # 上一段的终点就是本段的起点；只追加本段的非重复采样点。
-        dense.append(
-            np.linspace(
-                start,
-                end,
-                steps + 1,
-                endpoint=True,
-                dtype=np.float32,
-            )[1:]
-        )
-    return np.concatenate(dense, axis=0)
+    diffs = points[1:] - points[:-1]
+    distances = np.linalg.norm(diffs, axis=1).astype(np.float64)
+    ratios = distances / float(spacing_m)
+    # The scalar norm uses dot, which may round differently from an axis
+    # reduction. Only near integer ratios can that change the sample count.
+    near_step = np.abs(ratios - np.rint(ratios)) <= np.spacing(distances.astype(np.float32)) / float(spacing_m)
+    for i in np.flatnonzero(near_step & (ratios >= 0.5)):
+        ratios[i] = float(np.linalg.norm(diffs[i])) / float(spacing_m)
+    if not np.isfinite(ratios).all():
+        int(np.ceil(ratios[~np.isfinite(ratios)][0]))  # preserve scalar error
+    steps = np.maximum(1, np.ceil(ratios).astype(np.int64))
+    if np.all(steps == 1):
+        return points.copy()
+    offsets = np.r_[0, np.cumsum(steps)]
+    dense = np.empty((offsets[-1] + 1, 2), dtype=np.float32)
+    dense[offsets] = points
+    for i in np.flatnonzero(steps > 1):
+        dense[offsets[i]+1:offsets[i+1]] = np.linspace(
+            points[i], points[i+1], steps[i] + 1, endpoint=True, dtype=np.float32,
+        )[1:-1]
+    return dense
 
 
-def _trajectory_mask_pixel_sequence(trajectory_xy, shape):
+def _geom2pix_in_bounds(point_xy, shape, bounds, resolution):
+    """Convert metric coordinates to a row/column for an explicit raster."""
+    height, width = tuple(int(value) for value in shape)
+    xmin, xmax, ymin, ymax = tuple(float(value) for value in bounds)
+    resolution = float(resolution)
+    if not np.isclose(width * resolution, xmax - xmin, atol=1e-6, rtol=0.0):
+        raise ValueError("raster width, bounds, and resolution are inconsistent")
+    if not np.isclose(height * resolution, ymax - ymin, atol=1e-6, rtol=0.0):
+        raise ValueError("raster height, bounds, and resolution are inconsistent")
+    x, y = np.asarray(point_xy, dtype=np.float32)[:2]
+    col = int(np.floor((float(x) - xmin) / resolution))
+    row = int(np.floor((float(y) - ymin) / resolution))
+    return min(max(row, 0), height - 1), min(max(col, 0), width - 1)
+
+
+def _trajectory_mask_pixel_sequence(
+    trajectory_xy,
+    shape,
+    *,
+    bounds=MAP_BOUNDS,
+    resolution=MAP_RESOLUTION,
+):
     """返回与连续折线顺序一致的 (row, col) mask 像素序列。"""
     shape = tuple(int(value) for value in shape)
     if len(shape) != 2 or min(shape) <= 0:
         raise ValueError(f"mask shape 必须是正二维尺寸，实际为 {shape}")
     dense = _sample_trajectory_for_mask(trajectory_xy)
-    rows_cols = [geom2pix(point, size=shape) for point in dense]
-    return np.asarray(rows_cols, dtype=np.int64)
+    height, width = shape
+    xmin, xmax, ymin, ymax = (float(value) for value in bounds)
+    resolution = float(resolution)
+    if not np.isclose(width * resolution, xmax - xmin, atol=1e-6, rtol=0.0):
+        raise ValueError("raster width, bounds, and resolution are inconsistent")
+    if not np.isclose(height * resolution, ymax - ymin, atol=1e-6, rtol=0.0):
+        raise ValueError("raster height, bounds, and resolution are inconsistent")
+    if resolution == 0:
+        raise ZeroDivisionError("float division by zero")
+    xy = dense.astype(np.float64)
+    if not np.isfinite(xy).all():
+        int(xy[~np.isfinite(xy)][0])
+    cols = np.floor((xy[:, 0] - xmin) / resolution)
+    rows = np.floor((xy[:, 1] - ymin) / resolution)
+    return np.stack((rows.clip(0, height - 1), cols.clip(0, width - 1)), axis=1).astype(np.int64)
 
 
-def rasterize_trajectory(trajectory_xy, shape):
+def rasterize_trajectory(
+    trajectory_xy,
+    shape,
+    *,
+    bounds=MAP_BOUNDS,
+    resolution=MAP_RESOLUTION,
+):
     """把连续折线按半像素加密后栅格化。"""
-    pixels = _trajectory_mask_pixel_sequence(trajectory_xy, shape)
+    pixels = _trajectory_mask_pixel_sequence(
+        trajectory_xy, shape, bounds=bounds, resolution=resolution
+    )
     raster = np.zeros(tuple(shape), dtype=bool)
     raster[pixels[:, 0], pixels[:, 1]] = True
     return raster
 
 
-def trajectory_is_allowed(trajectory_xy, mask):
+def _points_within_bounds(points_xy, bounds):
+    points = np.asarray(points_xy, dtype=np.float32)[..., :2]
+    xmin, xmax, ymin, ymax = bounds
+    return bool(
+        points.ndim == 2
+        and points.shape[1] == 2
+        and np.all(np.isfinite(points))
+        and np.all(points[:, 0] >= xmin)
+        and np.all(points[:, 0] <= xmax)
+        and np.all(points[:, 1] >= ymin)
+        and np.all(points[:, 1] <= ymax)
+    )
+
+
+def trajectory_is_allowed(
+    trajectory_xy,
+    mask,
+    *,
+    bounds=MAP_BOUNDS,
+    resolution=MAP_RESOLUTION,
+):
     """检查连续轨迹是否始终位于 mask=1。"""
     mask = np.asarray(mask, dtype=np.float32)
     if mask.ndim != 2:
         raise ValueError(f"mask 应为二维数组，实际为 {mask.shape}")
-    pixels = _trajectory_mask_pixel_sequence(trajectory_xy, mask.shape)
+    points = np.asarray(trajectory_xy, dtype=np.float32)[..., :2]
+    if not _points_within_bounds(points, bounds):
+        return False
+    pixels = _trajectory_mask_pixel_sequence(
+        points, mask.shape, bounds=bounds, resolution=resolution
+    )
     return bool(np.all(mask[pixels[:, 0], pixels[:, 1]] > 0.5))
 
 
-def trajectory_mask_blockage_metrics(trajectory_xy, mask):
+def trajectory_mask_blockage_metrics(
+    trajectory_xy,
+    mask,
+    *,
+    bounds=MAP_BOUNDS,
+    resolution=MAP_RESOLUTION,
+):
     """统计 mask 沿稠密轨迹造成的总阻断量和最长连续阻断段。
 
     这不是有效性判据。Stage 2 用它限制随机干预的任务变化幅度：允许局部
@@ -536,7 +595,9 @@ def trajectory_mask_blockage_metrics(trajectory_xy, mask):
     mask = np.asarray(mask, dtype=np.float32)
     if mask.ndim != 2:
         raise ValueError(f"mask 应为二维数组，实际为 {mask.shape}")
-    pixels = _trajectory_mask_pixel_sequence(trajectory_xy, mask.shape)
+    pixels = _trajectory_mask_pixel_sequence(
+        trajectory_xy, mask.shape, bounds=bounds, resolution=resolution
+    )
     blocked = mask[pixels[:, 0], pixels[:, 1]] <= 0.5
     if blocked.size == 0:
         return {
@@ -561,6 +622,8 @@ def informed_demo_ellipse(
     trajectory_xy,
     *,
     clearance_meters=INFORMED_ELLIPSE_CLEARANCE_METERS,
+    bounds=MAP_BOUNDS,
+    resolution=MAP_RESOLUTION,
 ):
     """返回包含示范路径的 Informed-RRT 风格椭圆区域。
 
@@ -572,12 +635,13 @@ def informed_demo_ellipse(
         raise ValueError(f"trajectory_xy 至少应为 (2,2)，实际为 {trajectory.shape}")
     height, width = tuple(shape)
     rows, cols = np.mgrid[0:height, 0:width]
-    grid_x = (
-        MAP_CONFIG.origin_xy[0] + (cols.astype(np.float32) + 0.5) * MAP_RESOLUTION
-    )
-    grid_y = (
-        MAP_CONFIG.origin_xy[1] + (rows.astype(np.float32) + 0.5) * MAP_RESOLUTION
-    )
+    xmin, xmax, ymin, ymax = tuple(float(value) for value in bounds)
+    if not np.isclose(width * resolution, xmax - xmin, atol=1e-6, rtol=0.0):
+        raise ValueError("ellipse raster width is inconsistent with bounds")
+    if not np.isclose(height * resolution, ymax - ymin, atol=1e-6, rtol=0.0):
+        raise ValueError("ellipse raster height is inconsistent with bounds")
+    grid_x = xmin + (cols.astype(np.float32) + 0.5) * float(resolution)
+    grid_y = ymin + (rows.astype(np.float32) + 0.5) * float(resolution)
     start = trajectory[0]
     goal = trajectory[-1]
     path_length = float(
@@ -597,6 +661,7 @@ def endpoint_yaw_corridors(
     trajectory,
     *,
     corridor_meters=SAFETY_COST_CONFIG.endpoint_mask_corridor_meters,
+    resolution=MAP_RESOLUTION,
 ):
     """构造起点前向和终点反向的局部中心线通道。
 
@@ -626,7 +691,7 @@ def endpoint_yaw_corridors(
         goal_direction /= max(float(np.linalg.norm(goal_direction)), 1e-8)
 
     # 半像素采样，和连续轨迹 mask 检查保持相同空间精度。
-    steps = max(1, int(np.ceil(length / (0.5 * MAP_RESOLUTION))))
+    steps = max(1, int(np.ceil(length / (0.5 * float(resolution)))))
     distance = np.linspace(0.0, length, steps + 1, dtype=np.float32)
     start_corridor = (
         trajectory[0, :2][None] + distance[:, None] * start_direction[None]
@@ -637,7 +702,14 @@ def endpoint_yaw_corridors(
     return start_corridor.astype(np.float32), goal_corridor.astype(np.float32)
 
 
-def mask_start_goal_connected(mask, start_xy, goal_xy):
+def mask_start_goal_connected(
+    mask,
+    start_xy,
+    goal_xy,
+    *,
+    bounds=MAP_BOUNDS,
+    resolution=MAP_RESOLUTION,
+):
     """检查腐蚀后的配置空间 mask 中，起终点是否属于同一可通行分量。
 
     这里使用八邻域，只做随机 mask 是否显然不可解的必要条件检查。通过该
@@ -648,11 +720,24 @@ def mask_start_goal_connected(mask, start_xy, goal_xy):
     mask = np.asarray(mask, dtype=np.float32)
     if mask.ndim != 2:
         raise ValueError(f"mask 应为二维数组，实际为 {mask.shape}")
-    start_row, start_col = geom2pix(
-        np.asarray(start_xy, dtype=np.float32)[:2], size=mask.shape
+
+    def normalize_xy(point, name):
+        if isinstance(point, torch.Tensor):
+            point = point.detach().cpu().numpy()
+        point = np.asarray(point, dtype=np.float32).reshape(-1)
+        if point.size < 2:
+            raise ValueError(f"{name} 至少需要两个坐标，实际为 {point.shape}")
+        return point[:2]
+
+    start_xy = normalize_xy(start_xy, "start_xy")
+    goal_xy = normalize_xy(goal_xy, "goal_xy")
+    if not _points_within_bounds(np.stack((start_xy, goal_xy)), bounds):
+        return False
+    start_row, start_col = _geom2pix_in_bounds(
+        start_xy, mask.shape, bounds, resolution
     )
-    goal_row, goal_col = geom2pix(
-        np.asarray(goal_xy, dtype=np.float32)[:2], size=mask.shape
+    goal_row, goal_col = _geom2pix_in_bounds(
+        goal_xy, mask.shape, bounds, resolution
     )
     allowed = mask > 0.5
     if not allowed[start_row, start_col] or not allowed[goal_row, goal_col]:
@@ -674,6 +759,8 @@ def generate_random_mask(
     require_trajectory_clear=True,
     vehicle_radius_meters=SAFETY_COST_CONFIG.vehicle_radius_meters,
     endpoint_corridor_meters=SAFETY_COST_CONFIG.endpoint_mask_corridor_meters,
+    bounds=MAP_BOUNDS,
+    resolution=MAP_RESOLUTION,
     max_attempts=128,
     return_metadata=False,
 ):
@@ -691,6 +778,8 @@ def generate_random_mask(
     informed_region = informed_demo_ellipse(
         (height, width),
         dense_trajectory,
+        bounds=bounds,
+        resolution=resolution,
     )
     # 随机缺失先额外保护一个车辆半径，随后配置空间腐蚀也不会侵入目标椭圆。
     incomplete_carve_protection = informed_demo_ellipse(
@@ -700,17 +789,22 @@ def generate_random_mask(
             INFORMED_ELLIPSE_CLEARANCE_METERS
             + float(vehicle_radius_meters)
         ),
+        bounds=bounds,
+        resolution=resolution,
     )
     task_endpoints = np.asarray(trajectory_xy, dtype=np.float32)[[0, -1], :2]
     start_corridor, goal_corridor = endpoint_yaw_corridors(
         trajectory_xy,
         corridor_meters=endpoint_corridor_meters,
+        resolution=resolution,
     )
 
     def task_rejection_reason(mask):
         # 起终点始终必须可用；Stage 2 只取消对旧示范中间段的条件化。
         endpoints_clear = all(
-            trajectory_is_allowed(point[None], mask)
+            trajectory_is_allowed(
+                point[None], mask, bounds=bounds, resolution=resolution
+            )
             for point in task_endpoints
         )
         if not endpoints_clear:
@@ -718,27 +812,37 @@ def generate_random_mask(
                 "blocked_fraction": 0.0,
                 "max_contiguous_blocked_fraction": 0.0,
             }
-        if not trajectory_is_allowed(start_corridor, mask):
+        if not trajectory_is_allowed(
+            start_corridor, mask, bounds=bounds, resolution=resolution
+        ):
             return "start_corridor_blocked", {
                 "blocked_fraction": 0.0,
                 "max_contiguous_blocked_fraction": 0.0,
             }
-        if not trajectory_is_allowed(goal_corridor, mask):
+        if not trajectory_is_allowed(
+            goal_corridor, mask, bounds=bounds, resolution=resolution
+        ):
             return "goal_corridor_blocked", {
                 "blocked_fraction": 0.0,
                 "max_contiguous_blocked_fraction": 0.0,
             }
-        blockage = trajectory_mask_blockage_metrics(dense_trajectory, mask)
+        blockage = trajectory_mask_blockage_metrics(
+            dense_trajectory, mask, bounds=bounds, resolution=resolution
+        )
         if require_trajectory_clear:
             # Stage 1 必须与 get_item 的最终校验使用完全相同的连续折线
             # 栅格化；仅查询 200 个样条点会漏掉相邻点之间的薄障碍。
-            if not trajectory_is_allowed(dense_trajectory, mask):
+            if not trajectory_is_allowed(
+                dense_trajectory, mask, bounds=bounds, resolution=resolution
+            ):
                 return "demo_blocked", blockage
             return None, blockage
         if not mask_start_goal_connected(
             mask,
             task_endpoints[0],
             task_endpoints[1],
+            bounds=bounds,
+            resolution=resolution,
         ):
             return "start_goal_disconnected", blockage
         if (
@@ -919,9 +1023,8 @@ def generate_random_mask(
                 center_xy += (
                     side * rng.uniform(0.9, 1.4) * normal
                 ).astype(np.float32)
-            route_row, route_col = geom2pix(
-                center_xy,
-                size=(height, width),
+            route_row, route_col = _geom2pix_in_bounds(
+                center_xy, (height, width), bounds, resolution
             )
             carve_ellipse(
                 mask,
@@ -952,11 +1055,14 @@ def generate_random_mask(
         mask_float = erode_mask_for_vehicle(
             mask.astype(np.float32),
             vehicle_radius_meters=vehicle_radius_meters,
+            resolution=resolution,
         )
         connected = mask_start_goal_connected(
             mask_float,
             task_endpoints[0],
             task_endpoints[1],
+            bounds=bounds,
+            resolution=resolution,
         )
         increment(
             raw_connectivity_counts,
@@ -965,7 +1071,10 @@ def generate_random_mask(
         if stage1_too_sparse:
             rejection_reason = "too_sparse"
             blockage = trajectory_mask_blockage_metrics(
-                dense_trajectory, mask_float
+                dense_trajectory,
+                mask_float,
+                bounds=bounds,
+                resolution=resolution,
             )
         elif (
             not require_trajectory_clear
@@ -974,7 +1083,10 @@ def generate_random_mask(
         ):
             rejection_reason = "masked_fraction_too_large"
             blockage = trajectory_mask_blockage_metrics(
-                dense_trajectory, mask_float
+                dense_trajectory,
+                mask_float,
+                bounds=bounds,
+                resolution=resolution,
             )
         else:
             rejection_reason, blockage = task_rejection_reason(mask_float)
@@ -1033,11 +1145,14 @@ def generate_random_mask(
         candidate_float = erode_mask_for_vehicle(
             candidate_float,
             vehicle_radius_meters=vehicle_radius_meters,
+            resolution=resolution,
         )
         connected = mask_start_goal_connected(
             candidate_float,
             task_endpoints[0],
             task_endpoints[1],
+            bounds=bounds,
+            resolution=resolution,
         )
         increment(
             raw_connectivity_counts,
@@ -1062,9 +1177,13 @@ def generate_random_mask(
     mask_float = erode_mask_for_vehicle(
         mask.astype(np.float32),
         vehicle_radius_meters=vehicle_radius_meters,
+        resolution=resolution,
     )
     blockage = trajectory_mask_blockage_metrics(
-        dense_trajectory, mask_float
+        dense_trajectory,
+        mask_float,
+        bounds=bounds,
+        resolution=resolution,
     )
     metadata = {
         "mask_active": True,
@@ -1672,223 +1791,40 @@ def compute_terrain_direction(nx, ny, nz, cos_theta, sin_theta):
     return np.array([adjusted_cos, adjusted_sin])
 
 def compute_map_yaw_bins(normal_x, normal_y, normal_z, yaw_bins=18):
+    """World-XY yaw, full normal orientation, legacy x=max/y=min rectangle.
+
+    Saved training normals are (-raw_x,-raw_y,raw_z). Avoid world-angle interval splitting at the +/-pi seam.
+    Parameters remain effective screen dimensions, not true vehicle geometry.
     """
-    计算地图上每个点的分箱角度是否会倾覆（PyTorch版本，高效批量处理）
-    
-    基于相同的物理约束来判断每个yaw_bin角度是否会导致倾覆，
-    不会倾覆的角度分箱标为1，会倾覆的标为0。
-    
-    Args:
-        normal_x: 地形法向量x分量 (H, W) 
-        normal_y: 地形法向量y分量 (H, W)
-        normal_z: 地形法向量z分量 (H, W)
-        yaw_bins: 朝向角度的分箱数量，默认为18
+    nx = torch.as_tensor(normal_x, dtype=torch.float32)
+    ny = torch.as_tensor(normal_y, dtype=nx.dtype, device=nx.device)
+    nz = torch.as_tensor(normal_z, dtype=nx.dtype, device=nx.device)
+    nx, ny = -nx, -ny
+    h = SAFETY_COST_CONFIG.stability_h_meters
+    min_edge = SAFETY_COST_CONFIG.stability_a_meters
+    max_edge = SAFETY_COST_CONFIG.stability_b_meters
+    sign = torch.where(nz < 0, -1.0, 1.0)
+    nx, ny, nz = nx * sign, ny * sign, nz * sign
+    norm = torch.sqrt(nx.square() + ny.square() + nz.square())
+    valid = torch.isfinite(norm) & (norm > 1e-12) & (nz > 1e-6)
+    nz_unit = nz / norm.clamp_min(1e-12)
+    slope_shift = h * torch.hypot(nx, ny) / nz.clamp_min(1e-12)
+    alpha = torch.atan2(ny, nx)
+    yaw = -torch.pi + torch.arange(yaw_bins, device=nx.device) * (2 * torch.pi / yaw_bins)
+    delta = yaw - alpha[..., None]
+    beta = torch.atan2(nz_unit[..., None] * torch.sin(delta), torch.cos(delta))
+    px = slope_shift[..., None] * torch.cos(beta)
+    py = slope_shift[..., None] * torch.sin(beta)
+    # Positive support margin; exact contact with an edge is not interior.
+    return (valid[..., None] & (px.abs() < max_edge) &
+            (py.abs() < min_edge)).to(torch.float32)
 
-    Returns:
-        torch.Tensor: 每个点每个角度分箱的倾覆状态，形状为(H, W, yaw_bins)，1表示不会倾覆，0表示会倾覆
-    """
-    # 确保输入是torch张量
-    if not isinstance(normal_x, torch.Tensor):
-        normal_x = torch.tensor(normal_x, dtype=torch.float32)
-        normal_y = torch.tensor(normal_y, dtype=torch.float32)
-        normal_z = torch.tensor(normal_z, dtype=torch.float32)
+def compute_world_map_yaw_bins(normal_x, normal_y, normal_z, yaw_bins=18):
+    """World-frame normals; saved-map inputs use compute_map_yaw_bins."""
+    nx = torch.as_tensor(normal_x, dtype=torch.float32)
+    ny = torch.as_tensor(normal_y, dtype=nx.dtype, device=nx.device)
+    return compute_map_yaw_bins(-nx, -ny, normal_z, yaw_bins=yaw_bins)
 
-    # PCL surface normals have an arbitrary sign.  The saved dataset already
-    # uses the intended horizontal convention, while nz is predominantly
-    # negative.  Orient the normal upward before *all* angular calculations;
-    # using abs(nz) only in the slope magnitude but signed nz below rotates the
-    # yaw feasibility intervals even though the underlying plane is unchanged.
-    normal_z = torch.abs(normal_z)
-    
-    device = normal_x.device
-    H, W = normal_x.shape
-    
-    # 地形约束参数
-    # h = 8.0         # 机器人高度
-    # min_edge = 10.0 # 最小边长约束
-    # max_edge = 20.0 # 最大边长约束
-    # h = 35.0         # 机器人高度
-    # min_edge = 8.0 # 最小边长约束
-    # max_edge = 15.0 # 最大边长约束
-    h = 15.0         # 机器人高度
-    min_edge = 8.0 # 最小边长约束
-    max_edge = 15.0 # 最大边长约束
-    
-    # 计算地形倾斜角度对应的tan值
-    terrain_slope = torch.arctan2(torch.sqrt(normal_x**2 + normal_y**2), torch.abs(normal_z))
-    
-    # 计算约束参数b
-    b_vals = h * torch.tan(terrain_slope)
-    
-    # 根据b值分类地形约束类型
-    mask_reachable = b_vals < min_edge  # 完全可达
-    mask_partial = (b_vals >= min_edge) & (b_vals < max_edge)  # 部分可达
-    mask_complex = (b_vals >= max_edge) & (b_vals < torch.sqrt(torch.tensor(max_edge**2 + min_edge**2, device=device)))  # 复杂约束
-    mask_unreachable = b_vals >= torch.sqrt(torch.tensor(max_edge**2 + min_edge**2, device=device))  # 完全不可达
-    
-    # 初始化结果数组：所有角度分箱都标记为不会倾覆(1)
-    yaw_stability = torch.ones((H, W, yaw_bins), dtype=torch.float32, device=device)
-    
-    # 定义角度分箱的中心角度：从-π到π均匀分布
-    bin_angles = torch.linspace(-torch.pi, torch.pi, yaw_bins + 1, device=device)[:-1]  # 去掉最后一个
-    
-    def safe_arctan_transform(nz_vals, theta_local_vals):
-        """安全的arctan变换，考虑角度的正确象限"""
-        tan_vals = torch.tan(theta_local_vals)
-        arctan_result = torch.arctan(nz_vals * tan_vals)
-        
-        # 如果原始角度在第二或第三象限（cos < 0），需要调整arctan结果
-        cos_local = torch.cos(theta_local_vals)
-        sin_local = torch.sin(theta_local_vals)
-        
-        # 调整第二象限的角度：arctan结果需要加π
-        second_quadrant = (cos_local < 0) & (sin_local > 0)
-        arctan_result = torch.where(second_quadrant, arctan_result + torch.pi, arctan_result)
-        
-        # 调整第三象限的角度：arctan结果需要减π
-        third_quadrant = (cos_local < 0) & (sin_local < 0)
-        arctan_result = torch.where(third_quadrant, arctan_result - torch.pi, arctan_result)
-        
-        return arctan_result
-
-    def normalize_angle(angle):
-        """标准化角度到[-π, π]"""
-        angle = torch.where(angle > torch.pi, angle - 2*torch.pi, angle)
-        angle = torch.where(angle < -torch.pi, angle + 2*torch.pi, angle)
-        return angle
-    
-    def check_angle_in_range_vectorized(angles, starts, ends):
-        """向量化检查角度是否在范围内"""
-        # angles: (yaw_bins,), starts: (N,), ends: (N,)
-        # 返回: (N, yaw_bins) 布尔张量
-        angles = angles.unsqueeze(0)  # (1, yaw_bins)
-        starts = starts.unsqueeze(1)  # (N, 1)
-        ends = ends.unsqueeze(1)      # (N, 1)
-        
-        angles = normalize_angle(angles)
-        starts = normalize_angle(starts)
-        ends = normalize_angle(ends)
-        
-        # 正常情况：start <= end
-        normal_case = starts <= ends
-        in_range_normal = (angles >= starts) & (angles <= ends) & normal_case
-        
-        # 跨越边界情况：start > end
-        cross_boundary = starts > ends
-        in_range_cross = ((angles >= starts) | (angles <= ends)) & cross_boundary
-        
-        return in_range_normal | in_range_cross
-    
-    # 处理完全不可达区域：所有角度都标记为会倾覆(0)
-    yaw_stability[mask_unreachable] = 0.0
-    
-    # 处理部分可达区域 - 向量化处理
-    if torch.any(mask_partial):
-        # 获取部分可达区域的坐标和值
-        partial_indices = torch.where(mask_partial)
-        partial_b = b_vals[mask_partial]
-        partial_nx = normal_x[mask_partial]
-        partial_ny = normal_y[mask_partial]
-        partial_nz = normal_z[mask_partial]
-        
-        # 批量计算约束边界角度（局部坐标系）
-        s1_vals = torch.arcsin(min_edge / partial_b)
-        e1_vals = torch.pi - s1_vals
-        s2_vals = -s1_vals
-        e2_vals = -torch.pi + s1_vals
-        
-        # 考虑地形法向量的影响：从局部坐标系转换到全局坐标系
-        normal_proj_angles = torch.arctan2(partial_ny, partial_nx)
-        
-        # 计算全局坐标系下的边界参数
-        s1_transforms = safe_arctan_transform(partial_nz, s1_vals)
-        e1_transforms = safe_arctan_transform(partial_nz, e1_vals)
-        s2_transforms = safe_arctan_transform(partial_nz, s2_vals)
-        e2_transforms = safe_arctan_transform(partial_nz, e2_vals)
-        
-        s1_globals = normalize_angle(normal_proj_angles + s1_transforms)
-        e1_globals = normalize_angle(normal_proj_angles + e1_transforms)
-        s2_globals = normalize_angle(normal_proj_angles + s2_transforms)
-        e2_globals = normalize_angle(normal_proj_angles + e2_transforms)
-        
-        # 向量化检查每个角度分箱是否在不可达区域
-        in_unreachable_region1 = check_angle_in_range_vectorized(bin_angles, s1_globals, e1_globals)  # (N, yaw_bins)
-        in_unreachable_region2 = check_angle_in_range_vectorized(bin_angles, e2_globals, s2_globals)  # (N, yaw_bins)
-        
-        unreachable_mask = in_unreachable_region1 | in_unreachable_region2  # (N, yaw_bins)
-        
-        # 更新yaw_stability
-        for idx, (i, j) in enumerate(zip(partial_indices[0], partial_indices[1])):
-            yaw_stability[i, j, unreachable_mask[idx]] = 0.0
-    
-    # 处理复杂约束区域 - 向量化处理
-    if torch.any(mask_complex):
-        # 获取复杂约束区域的坐标和值
-        complex_indices = torch.where(mask_complex)
-        complex_b = b_vals[mask_complex]
-        complex_nx = normal_x[mask_complex]
-        complex_ny = normal_y[mask_complex]
-        complex_nz = normal_z[mask_complex]
-        
-        # 批量计算复杂约束的边界参数
-        r1_vals = torch.arcsin(min_edge / complex_b)
-        r2_vals = torch.arccos(max_edge / complex_b)
-        
-        # 计算所有边界角度（局部坐标系）
-        s1_vals = -r2_vals
-        e1_vals = r2_vals
-        s2_vals = r1_vals
-        e2_vals = torch.pi - r1_vals
-        p1_vals = torch.pi - r2_vals
-        p2_vals = -torch.pi + r2_vals
-        s3_vals = -torch.pi + r1_vals
-        e3_vals = -r1_vals
-        
-        # 考虑地形法向量的影响：从局部坐标系转换到全局坐标系
-        normal_proj_angles = torch.arctan2(complex_ny, complex_nx)
-        
-        # 计算全局坐标系下的边界参数
-        s1_transforms = safe_arctan_transform(complex_nz, s1_vals)
-        e1_transforms = safe_arctan_transform(complex_nz, e1_vals)
-        s2_transforms = safe_arctan_transform(complex_nz, s2_vals)
-        e2_transforms = safe_arctan_transform(complex_nz, e2_vals)
-        p1_transforms = safe_arctan_transform(complex_nz, p1_vals)
-        p2_transforms = safe_arctan_transform(complex_nz, p2_vals)
-        s3_transforms = safe_arctan_transform(complex_nz, s3_vals)
-        e3_transforms = safe_arctan_transform(complex_nz, e3_vals)
-        
-        s1_globals = normalize_angle(normal_proj_angles + s1_transforms)
-        e1_globals = normalize_angle(normal_proj_angles + e1_transforms)
-        s2_globals = normalize_angle(normal_proj_angles + s2_transforms)
-        e2_globals = normalize_angle(normal_proj_angles + e2_transforms)
-        p1_globals = normalize_angle(normal_proj_angles + p1_transforms)
-        p2_globals = normalize_angle(normal_proj_angles + p2_transforms)
-        s3_globals = normalize_angle(normal_proj_angles + s3_transforms)
-        e3_globals = normalize_angle(normal_proj_angles + e3_transforms)
-        
-        # 向量化检查每个角度分箱是否在不可达区域
-        in_unreachable1 = check_angle_in_range_vectorized(bin_angles, s1_globals, e1_globals)
-        in_unreachable2 = check_angle_in_range_vectorized(bin_angles, s2_globals, e2_globals)
-        in_unreachable3 = check_angle_in_range_vectorized(bin_angles, s3_globals, e3_globals)
-        
-        # 处理p1和p2边界（单侧边界）
-        bin_angles_expanded = bin_angles.unsqueeze(0)  # (1, yaw_bins)
-        p1_expanded = p1_globals.unsqueeze(1)  # (N, 1)
-        p2_expanded = p2_globals.unsqueeze(1)  # (N, 1)
-        
-        in_unreachable_p1 = bin_angles_expanded > p1_expanded
-        in_unreachable_p2 = bin_angles_expanded < p2_expanded
-        
-        unreachable_mask = (in_unreachable1 | in_unreachable2 | in_unreachable3 | 
-                           in_unreachable_p1 | in_unreachable_p2)  # (N, yaw_bins)
-        
-        # 更新yaw_stability
-        for idx, (i, j) in enumerate(zip(complex_indices[0], complex_indices[1])):
-            yaw_stability[i, j, unreachable_mask[idx]] = 0.0
-
-    # Contract: axis 0 remains map row/y and axis 1 remains map column/x.
-    # Do not transpose here; downstream converts HWD -> DHW explicitly.
-    return yaw_stability
 
 def sigmoid(x):
     return 1.0 / (1.0 + np.exp(-x))
@@ -2392,7 +2328,7 @@ class UnevenPathDataLoader(Dataset):
         dataFolder,
         compute_stability_map=False,
         use_precomputed_stability=False,
-        stability_map_filename='stability_map.npz',
+        stability_map_filename=STABILITY_MAP_FILENAME,
         compute_stability_if_missing=False,
         partial_observation=False,
         include_mask=False,
@@ -2404,7 +2340,23 @@ class UnevenPathDataLoader(Dataset):
         vehicle_radius_meters=SAFETY_COST_CONFIG.vehicle_radius_meters,
         encode_path_coordinates=False,
         encode_gauge_state=None,
+        data_protocol="legacy",
+        constrained_target_cache=None,
     ):
+        if data_protocol not in {"legacy", "scout"}:
+            raise ValueError("data_protocol must be legacy or scout")
+        self.data_protocol = data_protocol
+        self._constrained_target_cache = None
+        if constrained_target_cache is not None:
+            if data_protocol != 'legacy' or not encode_path_coordinates:
+                raise ValueError('Constrained fitting requires legacy maps and 44-D target encoding')
+            from geometry.constrained_training import ConstrainedTargetCache
+            self._constrained_target_cache = ConstrainedTargetCache(constrained_target_cache)
+        if data_protocol == "scout":
+            from geometry.scout_training import scout_mask_radius_meters
+            if not encode_path_coordinates:
+                raise ValueError("Scout Stage 1 requires the stored 44-D path coordinates")
+            vehicle_radius_meters = scout_mask_radius_meters()
         self.num_env = len(env_list)
         self.env_list = env_list
         self.dataFolder = dataFolder
@@ -2422,8 +2374,8 @@ class UnevenPathDataLoader(Dataset):
                 "mask_mode 必须为 stage1_demo_valid 或 stage2_independent"
             )
         self.mask_mode = mask_mode
-        if mask_source not in {"uav", "legacy"}:
-            raise ValueError("mask_source 必须为 uav 或 legacy")
+        if mask_source not in {"uav", "uav_forest", "legacy"}:
+            raise ValueError("mask_source 必须为 uav、uav_forest 或 legacy")
         self.mask_source = mask_source
         self.vehicle_radius_meters = float(vehicle_radius_meters)
         if encode_gauge_state is not None:
@@ -2434,6 +2386,10 @@ class UnevenPathDataLoader(Dataset):
                 )
             encode_path_coordinates = bool(encode_gauge_state)
         self.encode_path_coordinates = bool(encode_path_coordinates)
+        self.canonicalization_semantics = CANONICALIZATION_SEMANTICS
+        self.canonical_output_bounds = tuple(CANONICAL_OUTPUT_BOUNDS)
+        self.canonical_rejection_count = 0
+        self.canonical_rejection_reason_counts = {}
         self._path_representation = (
             BoundaryConstrainedPathRepresentation()
             if self.encode_path_coordinates
@@ -2467,19 +2423,49 @@ class UnevenPathDataLoader(Dataset):
                 raise FileNotFoundError(f"环境中没有 path_*.p: {env_path}")
             for path_index in sorted(path_indices):
                 self.indexDict.append((self.env_index[env_name], path_index))
+
+        self.canonical_sample_count = len(self.indexDict)
         
-        if self.compute_stability_map:
+        if self.compute_stability_map and self.data_protocol == 'scout':
+            stability_info = '(Scout三维点云物理cost；不读取旧yaw-ESDF)'
+        elif self.compute_stability_map:
             if self.use_precomputed_stability:
                 stability_info = f"(启用stability map，优先加载预计算文件: {self.stability_map_filename})"
             else:
                 stability_info = "(启用stability map在线计算)"
+        elif self._constrained_target_cache is not None:
+            stability_info = '(约束拟合使用预计算stability；不加入Stage 1 loss)'
         else:
             stability_info = "(禁用stability map)"
 
         print(f"不平坦地面数据加载器初始化完成：{self.num_env}个环境，{len(self.indexDict)}个路径样本 {stability_info}")
+
+    def canonical_sample_manifest(self):
+        return {
+            "semantic_version": CANONICAL_SAMPLE_POLICY_SEMANTICS,
+            "canonicalization_semantics": CANONICALIZATION_SEMANTICS,
+            "output_bounds": list(CANONICAL_OUTPUT_BOUNDS),
+            "output_shape": list(CANONICAL_MAP_CONFIG.map_shape),
+            "resolution": float(CANONICAL_RESOLUTION),
+            "attempted": int(self.canonical_sample_count),
+            "included": int(len(self.indexDict)),
+            "excluded": 0,
+            "admission_deferred_to_loading": self._constrained_target_cache is not None,
+        }
     
     def __len__(self):
         return len(self.indexDict)
+
+    def canonical_rejection_metrics(self):
+        """Return auditable canonical-frame sample rejection counters."""
+        return {
+            "rejected": int(self.canonical_rejection_count),
+            "attempted": int(len(self.indexDict)),
+            "rejection_rate": float(
+                self.canonical_rejection_count / max(len(self.indexDict), 1)
+            ),
+            "reasons": dict(self.canonical_rejection_reason_counts),
+        }
 
     def _make_partial_mask(
         self,
@@ -2494,7 +2480,7 @@ class UnevenPathDataLoader(Dataset):
         """生成可按轮次变化、同时可由索引和 variant 精确重建的 mask。"""
         variant = int(mask_variant)
         seed = self.mask_seed + int(idx) * 1_000_003 + variant * 15_485_863
-        if self.mask_source == "uav":
+        if self.mask_source in {"uav", "uav_forest"}:
             return generate_uav_observation_mask(
                 shape,
                 trajectory_xy,
@@ -2503,8 +2489,12 @@ class UnevenPathDataLoader(Dataset):
                 resolution=resolution,
                 p_mask=self.p_mask,
                 vehicle_radius_m=self.vehicle_radius_meters,
+                endpoint_corridor_m=(
+                    SAFETY_COST_CONFIG.endpoint_mask_corridor_meters
+                ),
                 require_trajectory_clear=(self.mask_mode == "stage1_demo_valid"),
                 return_metadata=return_metadata,
+                obstacle_profile=("forest_v2" if self.mask_source == "uav_forest" else "v1"),
             )
         return generate_random_mask(
             shape,
@@ -2513,6 +2503,8 @@ class UnevenPathDataLoader(Dataset):
             p_mask=self.p_mask,
             require_trajectory_clear=(self.mask_mode == "stage1_demo_valid"),
             vehicle_radius_meters=self.vehicle_radius_meters,
+            bounds=bounds,
+            resolution=resolution,
             return_metadata=return_metadata,
         )
 
@@ -2528,6 +2520,22 @@ class UnevenPathDataLoader(Dataset):
 
         with open(map_file, 'rb') as f:
             map_data = pickle.load(f)
+
+        is_scout = (map_data.get('generation_contract') or {}).get('id') == 'scout_generation_physical_normals_points_bspline_v1'
+        scout_protocol = getattr(self, 'data_protocol', 'legacy') == 'scout'
+        if is_scout and not scout_protocol:
+            raise ValueError(
+                f"{map_file}: Scout 新数据使用物理法线/整车碰撞/新支撑协议；"
+                "当前选择的是冻结的旧 h=15、圆形 mask、yaw-ESDF 协议。"
+                "请显式使用 data_protocol='scout'，不能混用旧训练cost。"
+            )
+        if scout_protocol and not is_scout:
+            raise ValueError(f"{map_file}: Scout training cannot mix legacy maps")
+        if scout_protocol:
+            from geometry.scout_training import scout_map_known_mask
+            scout_known = scout_map_known_mask(map_data)
+            if not osp.isfile(osp.join(env_path, map_data['collision_points_file'])):
+                raise FileNotFoundError(f"{map_file}: Scout retained collision cloud is missing")
 
         map_tensor = map_data['tensor']
         if tuple(map_tensor.shape[:2]) != MAP_CONFIG.map_shape:
@@ -2569,8 +2577,11 @@ class UnevenPathDataLoader(Dataset):
             if "mask" in map_data
             else None
         )
+        if scout_protocol:
+            map_mask = scout_known if map_mask is None else scout_known * map_mask
 
         env_static = {
+            'map_tensor': map_tensor.astype(np.float32),
             'elevation': elevation,
             'normal_x': normal_x,
             'normal_y': normal_y,
@@ -2580,9 +2591,10 @@ class UnevenPathDataLoader(Dataset):
             'bounds': map_bounds,
             'resolution': map_resolution,
             'mask': map_mask,
+            'valid_mask': np.asarray(map_data.get('valid_mask', np.ones(map_tensor.shape[:2])), bool),
         }
 
-        if self.compute_stability_map and self.use_precomputed_stability:
+        if (self.compute_stability_map or self._constrained_target_cache is not None) and self.use_precomputed_stability and not scout_protocol:
             stability_file = osp.join(env_path, self.stability_map_filename)
             if osp.exists(stability_file):
                 with np.load(stability_file) as stability_data:
@@ -2636,22 +2648,63 @@ class UnevenPathDataLoader(Dataset):
         path_file = osp.join(env_path, f'path_{path_index}.p')
 
         env_static = self._get_env_static_data(env_name)
-        
-        # 1. 加载地图数据
         elevation = env_static['elevation']
         normal_x = env_static['normal_x']
         normal_y = env_static['normal_y']
         normal_z = env_static['normal_z']
-        
-        # 2. 加载路径数据
+
+        # 1. Load the physical map/path and establish the deterministic task frame.
         with open(path_file, 'rb') as f:
             path_data = pickle.load(f)
-        # valid = path_data['valid']  # 是否有效路径
-        # if not valid:
-        #     return None  # 如果路径无效，返回None    
         cost = path_data.get('cost', 0.0)  # 路径成本（如果有）
-        
-        trajectory = path_data['path']  # [N+2, 3]
+        physical_trajectory = np.asarray(path_data['path'], dtype=np.float32).copy()
+        if physical_trajectory.ndim != 2 or physical_trajectory.shape[1] < 3:
+            raise ValueError(f"{path_file} 的 path 必须为 (N,3)，实际为 {physical_trajectory.shape}")
+        physical_trajectory[:, 2] = (
+            physical_trajectory[:, 2] + np.pi
+        ) % (2 * np.pi) - np.pi
+        physical_start_pose = physical_trajectory[0, :3].copy()
+        physical_goal_pose = physical_trajectory[-1, :3].copy()
+        start_t = torch.from_numpy(physical_start_pose)
+        goal_t = torch.from_numpy(physical_goal_pose)
+        map_chw = torch.from_numpy(env_static['map_tensor']).permute(2, 0, 1)
+        canonical_map = canonicalize_map(
+            map_chw,
+            start_t,
+            goal_t,
+            source_bounds=env_static['bounds'],
+            output_bounds=CANONICAL_OUTPUT_BOUNDS,
+            output_size=CANONICAL_MAP_CONFIG.map_shape,
+            normal_channels=(1, 2, 3),
+        )
+        canonical_values = canonical_map.values.detach().cpu().numpy().astype(np.float32)
+        support_valid = (
+            canonical_map.valid_mask.detach().cpu().numpy().squeeze(0) > 0.999
+        ).astype(np.float32)
+        trajectory = canonicalize_trajectory(
+            torch.from_numpy(physical_trajectory[:, :3]), start_t, goal_t
+        ).detach().cpu().numpy().astype(np.float32)
+        canonical_start_pose = trajectory[0].copy()
+        canonical_goal_pose = trajectory[-1].copy()
+
+        # Reject transformed demonstrations that leave the fixed canonical canvas.
+        if not trajectory_is_allowed(
+            trajectory[:, :2],
+            support_valid,
+            bounds=CANONICAL_OUTPUT_BOUNDS,
+            resolution=CANONICAL_RESOLUTION,
+        ):
+            self.canonical_rejection_count += 1
+            reason = "canonical_demo_out_of_support"
+            self.canonical_rejection_reason_counts[reason] = (
+                self.canonical_rejection_reason_counts.get(reason, 0) + 1
+            )
+            if self._constrained_target_cache is not None:
+                from geometry.constrained_training import RejectedTarget
+                return RejectedTarget(int(idx), (reason,))
+            raise ValueError(f"{path_file} 的 canonical 稠密轨迹超出 support_valid")
+
+        # 2. Fit the model target in canonical coordinates.
         path_coordinates = None
         path_fit_rmse = None
         path_fit_max_curvature = None
@@ -2660,11 +2713,34 @@ class UnevenPathDataLoader(Dataset):
         path_fit_minimum_candidate_max_curvature = None
         path_fit_minimum_curvature_smoothness_weight = None
         if self._path_representation is not None:
-            cached = self._path_coordinate_cache.get(int(idx))
+            cached = (None if self._constrained_target_cache is not None
+                      else self._path_coordinate_cache.get(int(idx)))
             if cached is None:
-                state, diagnostics = self._path_representation.fit_demonstration(
-                    trajectory
-                )
+                if self._constrained_target_cache is not None:
+                    from geometry.constrained_training import RejectedTarget, rejection_reasons
+                    state, fit_metrics = self._constrained_target_cache.get(
+                        path_file, physical_trajectory, env_static,
+                        torch.from_numpy(env_static['cost_map']), self._path_representation)
+                    reasons = rejection_reasons(fit_metrics)
+                    if reasons:
+                        return RejectedTarget(int(idx), reasons)
+                    from types import SimpleNamespace
+                    diagnostics = SimpleNamespace(
+                        control_reconstruction_rmse=fit_metrics['position_rmse_m'],
+                        max_curvature=max(fit_metrics['max_curvature'], fit_metrics['production_max_curvature']),
+                        curvature_feasible=True, smoothness_weight=0.,
+                        minimum_candidate_max_curvature=fit_metrics['max_curvature'],
+                        minimum_curvature_smoothness_weight=0.)
+                elif getattr(self, 'data_protocol', 'legacy') == 'scout':
+                    from geometry.scout_training import scout_saved_target
+                    from types import SimpleNamespace
+                    state, saved_fit, maximum = scout_saved_target(path_data, self._path_representation)
+                    diagnostics = SimpleNamespace(**{**saved_fit, 'max_curvature': maximum,
+                                                     'curvature_feasible': True})
+                else:
+                    state, diagnostics = self._path_representation.fit_demonstration(
+                        trajectory
+                    )
                 cached = (
                     state.to(dtype=torch.float32),
                     float(diagnostics.control_reconstruction_rmse),
@@ -2687,75 +2763,139 @@ class UnevenPathDataLoader(Dataset):
                 path_fit_minimum_curvature_smoothness_weight,
             ) = cached
         
-        # 3. 生成编码输入
-        path = trajectory[:, :3]  # [N+2, 3]
-        
-        # 转换为相对位移
+        path = trajectory[:, :3]
         relative_motion, start_pose = trajectory_to_relative_motion(trajectory)
         # relative_motion: (21, 3) [Δx, Δy, Δθ]
         # start_pose: (3,) [x_0, y_0, θ_0]
         
         # 提取中间步骤（去掉第一步和最后一步）
         middle_motion = relative_motion[1:-1]  # (19, 3)
-        goal_pose = trajectory[-1]  # (3,)
+        goal_pose = trajectory[-1]  # canonical (3,)
         
         # # 对xy进行对换
         # path[:, [0, 1]] = path[:, [1, 0]]
         
-        # 对角度进行标准化，确保在[-pi, pi]范围内
         path[:, 2] = (path[:, 2] + np.pi) % (2 * np.pi) - np.pi
         
         # start_pose = torch.tensor([path[0, 0], path[0, 1], np.cos(path[0, 2]), np.sin(path[0, 2])], dtype=torch.float32)  # [4] 起点位姿 [x, y, cos(yaw), sin(yaw)]
         # goal_pose = torch.tensor([path[-1, 0], path[-1, 1], np.cos(path[-1, 2]), np.sin(path[-1, 2])], dtype=torch.float32)  # [4] 终点位姿 [x, y, cos(yaw), sin(yaw)]
         # pose_input = torch.stack((start_pose, goal_pose), dim=0)  # [2, 4] 起点和终点位姿
         
-        full_encoded_input = env_static['encoded_input']  # [H, W, 3]
-        # 优先使用样本或地图直接提供的唯一 mask。它已经同时表达地图缺失和
-        # 实体障碍；只有旧数据完全没有 mask 时，才生成不完整观测 mask。
+        canonical_normals = canonical_values[1:4].transpose(1, 2, 0)
+        full_encoded_input = canonical_normals
+        # Transform any source mask before intersecting it with canonical support.
         if "mask" in path_data:
-            mask = normalize_mask(
-                path_data["mask"],
-                env_static["map_shape"],
-                source=f"{path_file}['mask']",
+            source_mask_physical = normalize_mask(
+                path_data["mask"], env_static["map_shape"], source=f"{path_file}['mask']"
             )
-            mask_source = "path"
+            source_mask_name = "path"
         elif env_static["mask"] is not None:
-            mask = env_static["mask"].copy()
-            mask_source = "map"
-        elif self.partial_observation:
-            mask, mask_metadata = self._make_partial_mask(
+            source_mask_physical = env_static["mask"].copy()
+            source_mask_name = "map"
+        else:
+            source_mask_physical = np.ones(env_static["map_shape"], dtype=np.float32)
+            source_mask_name = "none"
+        if getattr(self, 'data_protocol', 'legacy') == 'scout':
+            # A path-specific mask cannot restore terrain outside known support.
+            source_mask_physical *= env_static['mask']
+        source_configuration_mask = erode_mask_for_vehicle(
+            source_mask_physical,
+            vehicle_radius_meters=self.vehicle_radius_meters,
+            resolution=env_static["resolution"],
+        )
+        source_mask_canonical = canonicalize_map(
+            torch.from_numpy(source_configuration_mask).unsqueeze(0),
+            start_t,
+            goal_t,
+            source_bounds=env_static['bounds'],
+            output_bounds=CANONICAL_OUTPUT_BOUNDS,
+            output_size=CANONICAL_MAP_CONFIG.map_shape,
+            normal_channels=None,
+            mode="nearest",
+        ).values.detach().cpu().numpy().squeeze(0).astype(np.float32)
+        source_mask_canonical = (source_mask_canonical > 0.5).astype(np.float32)
+        if self._constrained_target_cache is not None:
+            from geometry.constrained_training import fitting_matrices
+            with torch.no_grad():
+                target_controls = self._path_representation.decode_control_points(
+                    path_coordinates, torch.from_numpy(canonical_start_pose),
+                    torch.from_numpy(canonical_goal_pose))[0].numpy()
+            dense_trajectory = (fitting_matrices()['audit'][0][::10] @ target_controls).astype(np.float32)
+        elif getattr(self, 'data_protocol', 'legacy') == 'scout':
+            from geometry.scout_training import evaluate_scout_controls
+            with torch.no_grad():
+                target_controls = self._path_representation.decode_control_points(
+                    path_coordinates, torch.from_numpy(canonical_start_pose),
+                    torch.from_numpy(canonical_goal_pose))
+                target_geometry = evaluate_scout_controls(target_controls)
+            dense_trajectory = target_geometry['position'][0].numpy()
+        else:
+            dense_trajectory = dense_demo_bspline(trajectory)
+        mask_trajectory = dense_trajectory
+        if self.mask_source == "uav_forest":
+            # Dense XY supervision with the exact endpoint poses, so v2 protects
+            # the yaw corridors even when the B-spline tangent differs slightly.
+            mask_trajectory = np.column_stack([dense_trajectory[:, :2], np.zeros(len(dense_trajectory))])
+            mask_trajectory[[0, -1], 2] = trajectory[[0, -1], 2]
+        if self.partial_observation:
+            uav_visible, mask_metadata = self._make_partial_mask(
                 idx,
-                env_static['map_shape'],
-                trajectory,
+                CANONICAL_MAP_CONFIG.map_shape,
+                (
+                    mask_trajectory
+                    if self.mask_source in {"uav", "uav_forest"}
+                    else trajectory
+                ),
                 mask_variant=mask_variant,
-                bounds=env_static['bounds'],
-                resolution=env_static['resolution'],
+                bounds=CANONICAL_OUTPUT_BOUNDS,
+                resolution=CANONICAL_RESOLUTION,
                 return_metadata=True,
             )
-            mask_source = "generated"
+            mask_source = self.mask_source
         else:
-            mask = np.ones(
-                env_static['map_shape'], dtype=np.float32
+            uav_visible = np.ones(
+                CANONICAL_MAP_CONFIG.map_shape, dtype=np.float32
             )
+            mask_metadata = None
             mask_source = "complete"
-        dense_trajectory = dense_demo_bspline(trajectory)
-        # 外部 mask 也统一转换为考虑车辆半径的配置空间；随机 mask 已经处理，
-        # 重复腐蚀会过度扩大障碍，因此只处理直接提供的 mask。
-        if "mask" in path_data or env_static["mask"] is not None:
-            mask = erode_mask_for_vehicle(
-                mask,
-                vehicle_radius_meters=self.vehicle_radius_meters,
+        # ``support_valid`` is raster padding, not a physical obstacle.  Apply
+        # vehicle configuration-space erosion only to the source/UAV layers.
+        uav_configuration_mask = erode_mask_for_vehicle(
+            uav_visible,
+            vehicle_radius_meters=self.vehicle_radius_meters,
+            resolution=CANONICAL_RESOLUTION,
+        )
+        mask = support_valid * source_mask_canonical * uav_configuration_mask
+        if not trajectory_is_allowed(
+            dense_trajectory,
+            support_valid,
+            bounds=CANONICAL_OUTPUT_BOUNDS,
+            resolution=CANONICAL_RESOLUTION,
+        ):
+            self.canonical_rejection_count += 1
+            reason = "canonical_dense_demo_out_of_support"
+            self.canonical_rejection_reason_counts[reason] = (
+                self.canonical_rejection_reason_counts.get(reason, 0) + 1
             )
-        if mask_source != "generated":
+            if self._constrained_target_cache is not None:
+                from geometry.constrained_training import RejectedTarget
+                return RejectedTarget(int(idx), (reason,))
+            raise ValueError(f"{path_file} 的 canonical 稠密 B 样条超出 support_valid")
+        if mask_metadata is None:
             is_complete = bool(np.all(mask > 0.5))
-            accepted_type = "complete" if is_complete else "external"
+            accepted_type = "complete" if is_complete else source_mask_name
             blockage = trajectory_mask_blockage_metrics(
-                dense_trajectory, mask
+                dense_trajectory,
+                mask,
+                bounds=CANONICAL_OUTPUT_BOUNDS,
+                resolution=CANONICAL_RESOLUTION,
             )
             connected = mask_start_goal_connected(
                 mask,
                 trajectory[0, :2],
                 trajectory[-1, :2],
+                bounds=CANONICAL_OUTPUT_BOUNDS,
+                resolution=CANONICAL_RESOLUTION,
             )
             mask_metadata = {
                 "mask_active": not is_complete,
@@ -2780,8 +2920,10 @@ class UnevenPathDataLoader(Dataset):
                 ],
                 "informed_ellipse_fraction": float(
                     informed_demo_ellipse(
-                        env_static["map_shape"],
+                        CANONICAL_MAP_CONFIG.map_shape,
                         dense_trajectory,
+                        bounds=CANONICAL_OUTPUT_BOUNDS,
+                        resolution=CANONICAL_RESOLUTION,
                     ).mean()
                 ),
                 "proposed_type_counts": {accepted_type: 1},
@@ -2793,20 +2935,84 @@ class UnevenPathDataLoader(Dataset):
                 },
                 "used_fallback": False,
             }
+        else:
+            mask_metadata = dict(mask_metadata)
+            mask_metadata.update(
+                {
+                    "source": mask_source,
+                    "source_mask_name": source_mask_name,
+                    "support_valid_fraction": float(support_valid.mean()),
+                    "source_mask_fraction": float(source_mask_canonical.mean()),
+                    "uav_visible_fraction": float(uav_visible.mean()),
+                    "uav_configuration_fraction": float(
+                        uav_configuration_mask.mean()
+                    ),
+                    "mask_composition_semantics": CANONICAL_MASK_COMPOSITION_SEMANTICS,
+                }
+            )
         mask_metadata["source"] = mask_source
+        mask_metadata.setdefault(
+            "support_valid_fraction", float(support_valid.mean())
+        )
+        mask_metadata.setdefault(
+            "source_mask_fraction", float(source_mask_canonical.mean())
+        )
+        mask_metadata.setdefault(
+            "uav_visible_fraction", float(uav_visible.mean())
+        )
+        mask_metadata.setdefault(
+            "uav_configuration_fraction", float(uav_configuration_mask.mean())
+        )
+        mask_metadata.setdefault(
+            "mask_composition_semantics", CANONICAL_MASK_COMPOSITION_SEMANTICS
+        )
         endpoints_valid = all(
-            trajectory_is_allowed(point[None], mask)
+            trajectory_is_allowed(
+                point[None],
+                mask,
+                bounds=CANONICAL_OUTPUT_BOUNDS,
+                resolution=CANONICAL_RESOLUTION,
+            )
             for point in dense_trajectory[[0, -1]]
         )
         if not endpoints_valid:
+            if self._constrained_target_cache is not None:
+                from geometry.constrained_training import RejectedTarget
+                return RejectedTarget(int(idx), ('endpoint_mask',))
             raise ValueError(f"{path_file} 的起点或终点位于 mask=0")
-        start_corridor, goal_corridor = endpoint_yaw_corridors(trajectory)
-        if not trajectory_is_allowed(start_corridor, mask):
+        start_corridor, goal_corridor = endpoint_yaw_corridors(
+            trajectory, resolution=CANONICAL_RESOLUTION
+        )
+        if not trajectory_is_allowed(
+            start_corridor,
+            mask,
+            bounds=CANONICAL_OUTPUT_BOUNDS,
+            resolution=CANONICAL_RESOLUTION,
+        ):
+            if self._constrained_target_cache is not None:
+                from geometry.constrained_training import RejectedTarget
+                return RejectedTarget(int(idx), ('start_yaw_corridor_mask',))
             raise ValueError(f"{path_file} 的起步 yaw 通道位于 mask=0")
-        if not trajectory_is_allowed(goal_corridor, mask):
+        if not trajectory_is_allowed(
+            goal_corridor,
+            mask,
+            bounds=CANONICAL_OUTPUT_BOUNDS,
+            resolution=CANONICAL_RESOLUTION,
+        ):
+            if self._constrained_target_cache is not None:
+                from geometry.constrained_training import RejectedTarget
+                return RejectedTarget(int(idx), ('goal_yaw_corridor_mask',))
             raise ValueError(f"{path_file} 的到达 yaw 通道位于 mask=0")
-        demo_mask_valid = trajectory_is_allowed(dense_trajectory, mask)
+        demo_mask_valid = trajectory_is_allowed(
+            dense_trajectory,
+            mask,
+            bounds=CANONICAL_OUTPUT_BOUNDS,
+            resolution=CANONICAL_RESOLUTION,
+        )
         if self.mask_mode == "stage1_demo_valid" and not demo_mask_valid:
+            if self._constrained_target_cache is not None:
+                from geometry.constrained_training import RejectedTarget
+                return RejectedTarget(int(idx), ('target_mask',))
             raise ValueError(
                 f"{path_file} 的稠密 B 样条或车辆 footprint 经过 mask=0；"
                 "训练数据不满足约束"
@@ -2948,7 +3154,7 @@ class UnevenPathDataLoader(Dataset):
         # 5. 计算或加载 yaw_bins 倾覆状态（根据参数决定）
         yaw_stability = None
         cost_map = None
-        if self.compute_stability_map:
+        if self.compute_stability_map and getattr(self, 'data_protocol', 'legacy') != 'scout':
             # 先尝试从缓存读取（包括预计算文件或历史在线计算结果）
             yaw_stability = env_static.get('yaw_stability', None)
             cost_map = env_static.get('cost_map', None)
@@ -2976,12 +3182,22 @@ class UnevenPathDataLoader(Dataset):
             'anchor': anchor,  # 锚点索引：(N, M)
             'labels': labels,  # 锚点标签：(N, M)
             'relative_motion': torch.from_numpy(middle_motion).float(),  # ✅ 改为相对位移
-            'start_pose': torch.from_numpy(start_pose).float(),  # ✅ 添加起点
-            'goal_pose': torch.from_numpy(goal_pose).float(),    # ✅ 添加终点
-            'trajectory': torch.as_tensor(trajectory, dtype=torch.float),  # 轨迹点：[N, 3]
-            'elevation': torch.as_tensor(elevation, dtype=torch.float),  # 高程图：[H, W]
+            'start_pose': torch.from_numpy(canonical_start_pose).float(),
+            'goal_pose': torch.from_numpy(canonical_goal_pose).float(),
+            'trajectory': torch.as_tensor(trajectory, dtype=torch.float),
+            'physical_start_pose': torch.from_numpy(physical_start_pose).float(),
+            'physical_goal_pose': torch.from_numpy(physical_goal_pose).float(),
+            'physical_trajectory': torch.as_tensor(physical_trajectory, dtype=torch.float),
+            'elevation': torch.as_tensor(canonical_values[0], dtype=torch.float),
+            'physical_elevation': torch.as_tensor(elevation, dtype=torch.float),
             'cost': torch.tensor(cost, dtype=torch.float)  # 路径成本
         }
+        if getattr(self, 'data_protocol', 'legacy') == 'scout':
+            from geometry.scout_generation import CONTRACT
+            result['curvature_limit'] = torch.tensor(CONTRACT['curvature_limit_m_inv'], dtype=torch.float32)
+            result['dense_target_trajectory'] = torch.from_numpy(dense_trajectory.copy()).float()
+        if self._constrained_target_cache is not None:
+            result['dense_target_trajectory'] = torch.from_numpy(dense_trajectory.copy()).float()
         if path_coordinates is not None:
             result["path_coordinates"] = path_coordinates.clone()
             # Compatibility key for checkpoints and analysis scripts created
@@ -3014,6 +3230,14 @@ class UnevenPathDataLoader(Dataset):
         result['mask'] = torch.as_tensor(
             mask, dtype=torch.float
         )
+        result['support_valid'] = torch.as_tensor(support_valid, dtype=torch.float)
+        result['canonical_map'] = torch.as_tensor(canonical_values, dtype=torch.float)
+        result['canonical_valid_mask'] = result['support_valid']
+        result['source_mask'] = torch.as_tensor(source_mask_canonical, dtype=torch.float)
+        result['uav_visible'] = torch.as_tensor(uav_visible, dtype=torch.float)
+        result['uav_configuration_mask'] = torch.as_tensor(
+            uav_configuration_mask, dtype=torch.float
+        )
         # 仅作数据聚合诊断，不会作为模型输入。
         result['demo_mask_valid'] = torch.tensor(
             demo_mask_valid, dtype=torch.bool
@@ -3034,7 +3258,9 @@ class UnevenPathDataLoader(Dataset):
             result['mask_metadata'] = mask_metadata
         
         # 条件性地添加stability相关数据
-        if self.compute_stability_map:
+        if self.compute_stability_map and getattr(self, 'data_protocol', 'legacy') == 'scout':
+            result['scout_env_path'] = osp.abspath(env_path)
+        elif self.compute_stability_map:
             result['normals'] = torch.stack([
                 torch.as_tensor(normal_x, dtype=torch.float),
                 torch.as_tensor(normal_y, dtype=torch.float),

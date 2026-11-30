@@ -5,6 +5,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
+from map_config import SAFETY_COST_CONFIG
 
 from dataLoader_dit import (
     STABILITY_MAP_FORMAT_VERSION,
@@ -21,12 +22,14 @@ from grad_optimizer import (
 
 
 class StabilityMapContractTest(unittest.TestCase):
-    def test_compute_map_yaw_bins_orients_nz_upward_before_angles(self):
-        nx = torch.full((2, 3), 0.75)
-        ny = torch.full((2, 3), -0.25)
-        nz = torch.full((2, 3), 0.35)
+    def test_compute_map_yaw_bins_orients_the_full_normal(self):
+        nx = torch.full((2, 3), float(np.sin(np.deg2rad(35))))
+        ny = torch.zeros(2, 3)
+        nz = torch.full((2, 3), float(np.cos(np.deg2rad(35))))
         positive = compute_map_yaw_bins(nx, ny, nz, yaw_bins=36)
-        negative = compute_map_yaw_bins(nx, ny, -nz, yaw_bins=36)
+        negative = compute_map_yaw_bins(-nx, -ny, -nz, yaw_bins=36)
+        self.assertTrue(bool(positive.any()))
+        self.assertTrue(bool((positive == 0).any()))
         self.assertTrue(torch.equal(positive, negative))
 
     def test_compute_map_yaw_bins_preserves_row_column_axes(self):
@@ -120,6 +123,11 @@ class StabilityMapContractTest(unittest.TestCase):
                 format_version=np.int32(STABILITY_MAP_FORMAT_VERSION),
                 semantic_version=np.asarray(STABILITY_MAP_SEMANTIC_VERSION),
                 source_map_sha256=np.asarray(source_hash),
+                stability_geometry_meters=np.asarray([
+                    SAFETY_COST_CONFIG.stability_h_meters,
+                    SAFETY_COST_CONFIG.stability_a_meters,
+                    SAFETY_COST_CONFIG.stability_b_meters,
+                ]),
             )
             with np.load(cache_file) as cached:
                 kwargs = dict(
@@ -136,6 +144,9 @@ class StabilityMapContractTest(unittest.TestCase):
                         **{**kwargs, "source_map_sha256": "0" * 64},
                     )
                 )
+                wrong_geometry = {key:cached[key] for key in cached.files}
+                wrong_geometry['stability_geometry_meters'][0] *= 2.
+                self.assertFalse(stability_cache_is_compatible(wrong_geometry,**kwargs))
 
     def test_endpoint_precheck_defaults_to_exact_represented_yaw(self):
         map_info = {

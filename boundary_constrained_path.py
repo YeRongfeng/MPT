@@ -34,7 +34,7 @@ PATH_REPRESENTATION_SEMANTIC_VERSION = (
 )
 DEMONSTRATION_FIT_SEMANTIC_VERSION = (
     "gauge_fixed_quintic_demo_fit_exact_yaw_smooth_candidates_"
-    "kappa2p1_audit1001_float32_v4"
+    "kappa1p6_audit1001_float32_v5"
 )
 
 
@@ -597,6 +597,8 @@ class FirstOrderBoundaryConstrainedBSpline(nn.Module):
     def fit_demonstration(
         self,
         trajectory: np.ndarray,
+        *,
+        curvature_limit: float | None = None,
     ) -> tuple[torch.Tensor, PathCoordinateFitDiagnostics]:
         """Encode one demonstration into curvature-audited 44-D coordinates.
 
@@ -676,7 +678,12 @@ class FirstOrderBoundaryConstrainedBSpline(nn.Module):
         smooth_fixed = second_difference[:, fixed_indices]
         fixed_smoothness = smooth_fixed @ fixed
 
-        curvature_limit = float(SAFETY_COST_CONFIG.curvature_limit)
+        curvature_limit = float(
+            SAFETY_COST_CONFIG.curvature_limit
+            if curvature_limit is None else curvature_limit
+        )
+        if curvature_limit <= 0.0:
+            raise ValueError("curvature_limit must be positive")
         curvature_epsilon = float(
             SAFETY_COST_CONFIG.hard_constraint_epsilon
         )

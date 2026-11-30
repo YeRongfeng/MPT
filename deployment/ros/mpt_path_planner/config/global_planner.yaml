@@ -1,0 +1,3 @@
+base_global_planner: mpt_path_planner/PathMeanFlowGlobalPlanner
+PathMeanFlowGlobalPlanner:
+  service: /path_meanflow/make_plan

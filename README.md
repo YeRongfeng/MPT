@@ -26,6 +26,28 @@ Stage 2 仍处于验证阶段，final test 未打开，不能把训练结果写�
 
 ## 训练
 
+### 2026-08-27 当前正式重训
+
+当前从头重训使用 `data/stage1_combined_with_stability` 的冻结 `240/60`
+环境划分，并把任务坐标原点定义为起终点中点。模型侧使用独立的
+`24 m x 24 m`、`120 x 120` canonical 栅格，保持 `0.2 m` 分辨率；旋转后的
+无效 padding 由 `support_valid` 表示。物理 stability/cost 仍严格使用原
+`20 m x 20 m`、`100 x 100` 栅格，并在反 canonical 变换后查询。
+
+canonical 不再过滤物理有效数据。冻结训练 `32,000/32,000`、验证
+`800/800` 条任务全部保留，启动时写入
+`data/path_meanflow_uav_canonical_mgda_sgd/canonical_sample_policy.json`。
+旧固定过滤运行已停止，其日志不构成训练证据。
+
+后台服务 `mpt-path-meanflow-uav-canonical-mgda-sgd.service` 已于
+2026-08-27 18:16 CST 在修复表示诊断的 canonical/physical 帧错配后从头恢复：执行 20-epoch
+Stage 1（UAV mask，`p_mask=0.5`），再从该次 `stage1_best.pth` 自动进入
+50,000-update Stage 2。Stage 2 使用三目标 MGDA 和 plain SGD，输出只写入
+`data/path_meanflow_uav_canonical_mgda_sgd/`。epoch 3 完成后按批准中断，启用 4 个
+persistent workers 并从该 checkpoint 于 22:26 CST 恢复；共享 epoch 状态保持原
+`base_mask_seed + epoch` 规则。当前仅证明 Stage 1 正在执行，不能替代已冻结的
+validation 结果，也不构成 Stage 2 准入；final test 保持关闭。
+
 先进入环境：
 
 ```bash
@@ -157,6 +179,23 @@ source-transport 脚本不属于 direct-cost 训练流程。
 并保留 Stage 1 paired baseline、逐约束 regression、Safe@1、strict-valid 和
 source diversity 诊断。旧 source-transport/critic 验收报告不作为 direct-cost 的
 证据；direct-cost 的新训练结果仍需按该协议独立记录，final test 继续关闭。
+
+2026-08-28 审计发现 Stage 2 数据集构造曾遗漏传递 `--mask_source uav`，导致已停止的
+前 3373 updates 实际使用 legacy mask；该段结果和 `stage2_best.pth` 不作为当前方法
+证据。Stage 2 现已显式继承 CLI 的 mask source。UAV 局部障碍仍可遮挡旧轨迹中段，
+但起终点及 0.5 m endpoint-yaw 通道会在车辆配置空间腐蚀前得到保护，checkpoint 记录
+`uav_observation_local_obstacles_endpoint_yaw_protected_v6`。原异常样本和 2-update
+MGDA+SGD GPU 预检均通过；正式 Stage 2 必须从本次 `stage1_best.pth` 重新开始。
+修正后的 50,000-update 正式 Stage 2 已于 2026-08-28 16:17 CST 在原输出目录启动；
+后台服务为 `mpt-path-meanflow-uav-canonical-mgda-sgd.service`。
+
+该运行已完成 50,000 updates。当前 `stage2_best.pth` 的内部固定 validation 为
+`Safe@1=46.667%`、`strict-valid=44.583%`，paired regression 均未超过 5%。使用
+同一冻结 60 环境/800 任务、partial UAV mask 和 `mask_seed=20260817` 的共享评估中，
+Stage 2 Feasible@1 为 `54.375%`，Neural A* 为 `0%`；环境 bootstrap 配对增量
+95% CI 为 `[+50.49, +58.45]` 个百分点。结果位于
+`baselines/evaluation_results/current_stage2_neural_astar_frozen_validation_comparison.json`，
+证据标签仍是 validation diagnostic，未访问 final test。
 
 ## 可视化
 

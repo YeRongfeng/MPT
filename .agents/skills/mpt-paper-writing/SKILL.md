@@ -1,84 +1,102 @@
 ---
 name: mpt-paper-writing
-description: Evidence-gated writing and revision workflow for the MPT rough-terrain global-planning paper. Use for MPT abstract, Method, experiments, related-work, claim, notation, or full-paper tasks in /home/yrf/MPT, especially when repository evidence, Stage 1 versus Stage 2 status, T-RL framing, or migration from the legacy academic-paper-writing skill matters. Routes general literature, audit, and full-paper operations to project-local ARIS skills while preserving MPT-specific boundaries.
+description: Draft or review the MPT rough-terrain global-planning paper from repository evidence. Use for abstracts, Method and notation, experiments and claims, related work, T-RL framing, and full manuscripts.
 ---
 
 # MPT Paper Writing
 
-Use ARIS as the general research and paper engine while enforcing the MPT
-project contract in `references/mpt-authority-and-boundaries.md`.
+Start with the [MPT authority and evidence rules](references/mpt-authority-and-boundaries.md)
+and the current source for the requested passage. Resolve project paths from
+the MPT repository root. An implemented training path alone does not establish
+a paper contribution.
 
-## Start
+Use an ARIS workflow when its project-local `.agents/skills/<name>/SKILL.md`
+is available. If it is missing, continue the requested draft or direct evidence
+checks and identify any formal review or audit that remains pending.
 
-1. Read `references/mpt-authority-and-boundaries.md` completely.
-2. Read `.aris/migration/legacy-state.yaml` and the live
-   `.paper-review/memory/session.yaml` when they exist.
-3. Treat `.paper-review/` as a read-only legacy audit trail. Write new ARIS
-   state under `.aris/` and normal paper artifacts under their ARIS-owned paths.
-4. Inspect current repository authorities before accepting a summary or editing
-   prose. Never infer method maturity from the presence of an entry point.
+## Focused writing and review
 
-## Route The Task
+Keep a paragraph, section, equation, outline, or review request scoped to the
+specified artifact. For review-only requests, return findings. For a
+content-changing edit, obtain one fresh review of the revised passage against
+the primary sources. Give the reviewer the artifact, source paths, venue, and
+question, without earlier reviews, fix summaries, or an expected verdict.
 
-### Narrow writing or review
+- For the abstract or introduction, connect the planning problem to the
+  strongest contribution the evidence supports. In Experiments, put each
+  control next to the claim it tests and explain what the comparison resolves.
+- For related work or novelty, use `research-lit` and `novelty-check` as
+  applicable. Name the closest publication and the specific difference in
+  task, information, method, or finding. Mark unread comparisons unverified.
+- For a Method review, finish when the reviewer finds no issue that would
+  change the mechanism, its interpretation, or how it is tested. If the user
+  specified a score threshold, report separately whether it was met. A high
+  score cannot clear an unresolved technical issue.
 
-For one paragraph, section, equation, abstract, outline, or focused review:
+## Evidence and claims
 
-- Edit only the requested writing artifact.
-- Keep the old Mode C behavior: use the current source and repository evidence,
-  then run one relevant fresh review after a content-changing edit.
-- Give a fresh reviewer only the current artifact, authoritative source paths,
-  venue metadata, and task scope. Do not expose prior raw review reports or tell
-  it which answer to confirm.
-- Use ARIS `research-lit` and `novelty-check` when the task changes novelty,
-  related work, or positioning. Mark unavailable source comparisons unverified.
-- Do not invoke the full `paper-writing` pipeline for a narrow task.
+- Use `experiment-audit` to establish that the underlying experiment is
+  trustworthy, then `result-to-claim` to decide what the result supports.
+- Use `paper-claim-audit` to check numerical statements in a complete paper.
+  Use `citation-audit` once citation contexts and the bibliography stabilize.
+  For a disputed author, venue, year, or DOI, compare the entry with the
+  primary record. Check the cited passage separately for support.
+- If a review asks for an extra metric, identify the unresolved question and
+  what the answer would change. Use the saved per-task measurements when they
+  suffice. Keep the frozen primary metric, controls, denominator, and selection
+  rule even when a secondary metric looks better.
 
-### Evidence and claim gates
+Judge semantic reviews by the actual model families and work completed. A
+positive same-family review stays provisional. Cross-family acceptance
+requires known different families and a completed, positive review of the
+requested scope. If the selected reviewer is unavailable, mark the review
+pending. A deterministic check establishes only the fact it tested.
 
-Use the corresponding project-local ARIS skill:
+## Full manuscript
 
-- `experiment-audit` before treating an experiment as trustworthy evidence.
-- `result-to-claim` after trustworthy results exist and before drafting claims.
-- `paper-claim-audit` when a complete paper reports numerical results.
-- `citation-audit` after the bibliography and citation contexts stabilize.
-
-Preserve ARIS verdict semantics. A same-family semantic review is provisional;
-deterministic checks may be accepted only for what they actually verify.
-
-### Full paper workflow
-
-Use ARIS `paper-writing` only when editable full-paper source or a sufficiently
-complete `NARRATIVE_REPORT.md` exists. Pass these MPT defaults explicitly:
+Start ARIS `paper-writing` only for a full-paper request with editable
+manuscript source or a sufficiently complete `NARRATIVE_REPORT.md`. Apply
+the MPT defaults unless the user explicitly changes the corresponding setting.
 
 ```text
 venue: IEEE_JOURNAL
 assurance: submission
 AUTO_PROCEED: false
 human checkpoint: true
+AUTO_WRITE: false
 illustration: false
 ```
 
-Do not silently default to ICLR. Pause when a claim lacks evidence, a manual
-figure is missing, a contract assertion is contested, or source is incomplete.
+If the user selects an available writing model, give it the target files,
+verified claims, equations, and citation keys. Use its existing session for
+prose fixes and check the draft against those sources. Otherwise draft
+directly. Select the reviewer independently and give each fresh manuscript
+review the current version. For a supplied diagram, inspect the rendered
+labels and arrows against the method. Pause the affected phase for missing
+source, a required manual figure, an unsupported claim, or a disputed
+contract assertion. Leave submission readiness pending while a required
+audit is missing.
 
-### Research and experiments
+## Requests for new experiments
 
-Do not invoke `research-pipeline`, `experiment-bridge`, `run-experiment`,
-`experiment-queue`, remote execution, or paid compute merely because a writing
-review requests more evidence. First produce a scoped experiment proposal with
-the frozen split, controls, denominators, selection rule, stop rule, expected
-cost, and artifact path. Launch only after explicit user approval.
+A writing review can identify missing evidence. When a new run is necessary,
+propose the question, frozen split, controls, denominator, selection and stop
+rules, expected resource use, and artifact path. Starting local training,
+using SSH or remote or paid compute, and invoking `research-pipeline`,
+`experiment-bridge`, `run-experiment`, or `experiment-queue` require the
+user's approval of the experiment scope and resource use.
 
-## Finish
+## Handoff
 
-- Report which claims are established, provisional, diagnostic, pending, or
-  unsupported.
-- State which files and evidence support each material revision.
-- Keep unresolved components explicit rather than filling them with plausible
-  architecture or results.
-- Update ARIS audit artifacts for the invoked workflow, but never rewrite the
-  legacy `.paper-review/audit/` history.
+Identify the files supporting each material revision and distinguish established,
+provisional, diagnostic, pending, and unsupported claims as applicable. Put
+these working notes in the handoff. Update the audit artifacts for each
+invoked workflow and keep new state and traces under `.aris/`. For legacy
+context, read `.aris/migration/legacy-state.yaml` and
+`.paper-review/memory/session.yaml` when present. Preserve `.paper-review/`
+as read-only. See the [legacy state map](references/legacy-state-map.md) for
+recovery and ownership.
 
-For legacy-to-ARIS artifact ownership and recovery, read
-`references/legacy-state-map.md`.
+The runtime pin lives in `AGENTS.md`. The writing guidance incorporates the
+[ARIS Codex changes from e12e07c to b11b207](https://github.com/wanshuiyin/Auto-claude-code-research-in-sleep/compare/e12e07c7b85ee1a4dc07e5463089aa16836af2bf...b11b2078ec7c7d8b44c27e1da227f73369fa3684),
+including the [November 24 writing and review update](https://github.com/wanshuiyin/Auto-claude-code-research-in-sleep/pull/504).

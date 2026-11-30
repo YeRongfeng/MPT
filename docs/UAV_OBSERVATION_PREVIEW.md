@@ -55,10 +55,23 @@ in the checkpoint. It can also be made explicit:
   --workflow stage1 --mask_source uav ...
 ```
 
-This is the observation model and its interactive interface. The route is
-used as the UAV/vehicle geometry for the observation contract, while the red
-vehicle reference trajectory remains separate from the UAV survey route. The
-model separates map-building progress from vehicle progress so vehicle motion
-is constrained by known support. Point returns and support remain separate;
+During Stage 1 training, the geometric UAV mask uses a deterministic
+epoch-dependent seed (`base_mask_seed + epoch`). Thus a sample keeps one mask
+within an epoch, receives a new survey realization in the next epoch, and the
+validation mask remains fixed. Masked normal-vector noise may still be sampled
+per access in the legacy-random noise mode.
+
+Stage 2 uses the same UAV source explicitly rather than falling back to the
+legacy ellipse generator. Local detected obstacles may invalidate the interior
+of the old demonstration, but they cannot invalidate the fixed start/goal or
+their 0.5 m yaw corridors after vehicle-radius erosion. This contract is stored
+as `uav_observation_local_obstacles_endpoint_yaw_protected_v6` in Stage 2
+checkpoints.
+
+This is the observation model and its interactive interface. UAV waypoints are
+sampled independently in the canonical map frame; the red vehicle reference
+trajectory is retained only as a protected corridor and remains separate from
+the survey route. The model separates map-building progress from vehicle
+progress so vehicle motion is constrained by known support. Point returns and support remain separate;
 altitude, footprint radius, density, and survey spacing are explicit final
 parameters rather than a second temporary mask rule.

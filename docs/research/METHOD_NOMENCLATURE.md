@@ -73,6 +73,7 @@ MeanFlow**。
 - \(m=1\): observed and traversable; \(m=0\): unknown or forbidden.
 - \(y_0\sim\mathcal N(0,I_r)\): source free path coordinates.
 - \(y_1\): demonstration path coordinates.
+- These two subscripts follow generation order, from the source to the demonstration. The training code measures noise time \(t\) in the opposite direction and constructs \(z_t=(1-t)y_1+t y_0\). One-step inference uses \((r,t)=(0,1)\). [Stage 1 implementation](../../posterior_pipeline.py)
 - \(y^{\mathrm{cand}}\): student candidate path coordinates.
 - \(y^{\mathrm{ref}}\): privileged-corrected path coordinates.
 - \(y^+\): stopped-gradient, same-source bounded local improvement target.

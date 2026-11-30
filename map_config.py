@@ -95,6 +95,11 @@ class SafetyCostConfig:
 
     map_size_meters: float
     reference_map_size_meters: float = 40.0
+    # Effective legacy stability ratio15:9:9.1, matching the forest generator.
+    # These a/b values parameterize the screen, not physical support dimensions.
+    stability_h_meters: float = 0.22624381082183254
+    stability_a_meters: float = 0.13574628649309953
+    stability_b_meters: float = 0.13725457856524506
     # Safety should cover the observed unstable population (about 12%).
     tail_ratio: float = 0.15
     # Curvature only needs to suppress local spikes; applying the 15% safety
@@ -114,8 +119,8 @@ class SafetyCostConfig:
     # Search/optimization planners may require extra clearance while planning.
     planning_stability_margin_meters: float = 0.15
     softplus_alpha: float = 10.0
-    # 车辆已确认的最大几何曲率，等价于约 0.476 m 的最小转弯半径。
-    curvature_limit: float = 2.1
+    # Current forest generation limit; an engineering setting, not a safety proof.
+    curvature_limit: float = 1.6
     curvature_min_segment_meters: float = 1e-3
     boundary_safe_pixels: int = 1
     # 旧碰撞检查器统一使用 0.2 m 圆形车辆近似；mask 会按该半径转为配置空间。
@@ -208,10 +213,22 @@ def discover_environments(split_folder, expected_count=None):
 # Dataset20: 100 centered 20m x 20m maps sampled on a 100 x 100 grid.
 # This is the single edit point for future map/dataset scale changes.
 MAP_CONFIG = MapConfig(
-    dataset_root=Path("/home/yrf/MPT/data/dataset1"),
+    dataset_root=Path(__file__).resolve().parent / "data" / "forest",
     expected_environments=100,
     size_meters=20.0,
     grid_size=100,
+)
+
+# The model-facing task frame needs a slightly larger fixed raster than the
+# physical 20 m map: translating to the task midpoint and rotating the map can
+# move a valid trajectory outside [-10, 10].  Keep the physical resolution so
+# raster padding is represented as a mask, not as a geometric rescaling.
+CANONICAL_MAP_CONFIG = MapConfig(
+    dataset_root=MAP_CONFIG.dataset_root,
+    expected_environments=MAP_CONFIG.expected_environments,
+    size_meters=24.0,
+    grid_size=120,
+    yaw_bins=MAP_CONFIG.yaw_bins,
 )
 
 # Stage-2 safety-cost tuning is centralized here.  For the current 20 m map,
@@ -228,3 +245,11 @@ MAP_BOUNDS = MAP_CONFIG.bounds
 DENSE_TRAJECTORY_POINTS = 200
 MAP_ORIGIN_XY = MAP_CONFIG.origin_xy
 MAP_YAW_BINS = MAP_CONFIG.yaw_bins
+CANONICAL_MAP_SIZE_METERS = CANONICAL_MAP_CONFIG.size_meters
+CANONICAL_GRID_SIZE = CANONICAL_MAP_CONFIG.grid_size
+CANONICAL_HALF_EXTENT = CANONICAL_MAP_CONFIG.half_extent
+CANONICAL_RESOLUTION = CANONICAL_MAP_CONFIG.resolution
+CANONICAL_BOUNDS = CANONICAL_MAP_CONFIG.bounds
+
+# New heading criterion uses a separate file; retain historical v4 caches.
+STABILITY_MAP_FILENAME = "stability_map_yaw_v5.npz"

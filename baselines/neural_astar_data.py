@@ -77,33 +77,45 @@ def moore_labels(
     if not (0 <= gy < height and 0 <= gx < width) or grid[gy, gx] == 0:
         raise ValueError(f"goal must be traversable and in bounds: {goal}")
 
+    from scipy.ndimage import binary_dilation
+
+    traversable = grid != 0
     distances = np.full((height, width), -1.0, dtype=np.float32)
     distances[gy, gx] = 0.0
-    queue = deque([(gy, gx)])
-    while queue:
-        row, col = queue.popleft()
-        for drow, dcol in MOORE_ACTIONS:
-            nr, nc = row + drow, col + dcol
-            if 0 <= nr < height and 0 <= nc < width:
-                if grid[nr, nc] != 0 and distances[nr, nc] < 0:
-                    distances[nr, nc] = distances[row, col] + 1.0
-                    queue.append((nr, nc))
+    frontier = np.zeros((height, width), dtype=bool)
+    frontier[gy, gx] = True
+    structure = np.ones((3, 3), dtype=bool)
+    for step in range(1, height * width + 1):
+        frontier = (
+            binary_dilation(frontier, structure=structure)
+            & traversable
+            & (distances < 0)
+        )
+        if not np.any(frontier):
+            break
+        distances[frontier] = float(step)
 
     policies = np.zeros((8, 1, height, width), dtype=np.float32)
-    for row in range(height):
-        for col in range(width):
-            if grid[row, col] == 0 or distances[row, col] <= 0:
-                continue
-            for action, (drow, dcol) in enumerate(MOORE_ACTIONS):
-                nr, nc = row + drow, col + dcol
-                if (
-                    0 <= nr < height
-                    and 0 <= nc < width
-                    and distances[nr, nc] >= 0
-                    and distances[nr, nc] == distances[row, col] - 1.0
-                ):
-                    policies[action, 0, row, col] = 1.0
-                    break
+    assigned = np.zeros((height, width), dtype=bool)
+    for action, (drow, dcol) in enumerate(MOORE_ACTIONS):
+        row_start = max(0, -drow)
+        row_stop = min(height, height - drow)
+        col_start = max(0, -dcol)
+        col_stop = min(width, width - dcol)
+        source_rows = slice(row_start, row_stop)
+        source_cols = slice(col_start, col_stop)
+        neighbor_rows = slice(row_start + drow, row_stop + drow)
+        neighbor_cols = slice(col_start + dcol, col_stop + dcol)
+        source_distance = distances[source_rows, source_cols]
+        neighbor_distance = distances[neighbor_rows, neighbor_cols]
+        candidates = (
+            (grid[source_rows, source_cols] != 0)
+            & (source_distance > 0)
+            & (neighbor_distance == source_distance - 1.0)
+            & ~assigned[source_rows, source_cols]
+        )
+        policies[action, 0, source_rows, source_cols][candidates] = 1.0
+        assigned[source_rows, source_cols][candidates] = True
     return policies[None], distances[None, None]
 
 

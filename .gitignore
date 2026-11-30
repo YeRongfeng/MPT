@@ -85,3 +85,12 @@ log.log
 /pytorch-receptive-field/
 /torch_receptive_field/
 /legacy/mpt_baselines/ompl/
+
+# Local runtime logs, bundles, checkpoints, and diagnostic artifacts
+.codex-chat-rpc.jsonl
+/deployment/bundles/
+/baselines/checkpoints/
+/baselines/evaluation_results/
+/baselines/evaluation_assets/
+/simulation/ros_ws/
+/simulation/diagnostics/

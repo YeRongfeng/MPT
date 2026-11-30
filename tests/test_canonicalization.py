@@ -27,7 +27,7 @@ def _poses(dtype=torch.float64):
 
 
 class CanonicalizationTests(unittest.TestCase):
-    def test_pose_round_trip_start_origin_goal_positive_x_and_yaw_wrap(self):
+    def test_pose_round_trip_midpoint_origin_symmetric_endpoints_and_yaw_wrap(self):
         start, goal = _poses()
         poses = torch.tensor(
             [[[-2.0, 1.0, -3.5], [4.0, -3.0, 3.8]]], dtype=torch.float64
@@ -47,10 +47,24 @@ class CanonicalizationTests(unittest.TestCase):
 
         start_c = canonicalize_pose(start, start, goal)
         goal_c = canonicalize_pose(goal, start, goal)
-        self.assertTrue(
-            torch.allclose(start_c[:, :2], torch.zeros_like(start_c[:, :2]))
+        endpoint_distance = torch.linalg.vector_norm(
+            goal[:, :2] - start[:, :2], dim=1
         )
-        self.assertTrue(bool(torch.all(goal_c[:, 0] > 0)))
+        self.assertTrue(
+            torch.allclose(
+                start_c[:, 0], -0.5 * endpoint_distance, atol=1e-10
+            )
+        )
+        self.assertTrue(
+            torch.allclose(
+                goal_c[:, 0], 0.5 * endpoint_distance, atol=1e-10
+            )
+        )
+        self.assertTrue(
+            torch.allclose(
+                start_c[:, 1], torch.zeros_like(start_c[:, 1]), atol=1e-10
+            )
+        )
         self.assertTrue(
             torch.allclose(
                 goal_c[:, 1], torch.zeros_like(goal_c[:, 1]), atol=1e-10
@@ -108,7 +122,7 @@ class CanonicalizationTests(unittest.TestCase):
         raw[0, 3, 2] = 7.0
         raw[1, 3, 2] = 1.0
         raw[3] = 1.0
-        start = torch.tensor([0.0, 0.0, 0.25])
+        start = torch.tensor([0.0, -1.0, 0.25])
         goal = torch.tensor([0.0, 1.0, -0.25])
         result = canonicalize_map(
             raw,
@@ -163,6 +177,26 @@ class CanonicalizationTests(unittest.TestCase):
         canonical_1 = canonicalize_residual(source_global_1, start_1, goal_1)
         canonical_2 = canonicalize_residual(source_global_2, start_2, goal_2)
         self.assertTrue(torch.allclose(canonical_1, canonical_2, atol=2e-6))
+
+    def test_support_mask_keeps_the_outer_half_cell_of_the_physical_map(self):
+        raw = torch.ones(1, 100, 100)
+        start = torch.tensor([-1.0, 0.0, 0.0])
+        goal = torch.tensor([1.0, 0.0, 0.0])
+        result = canonicalize_map(
+            raw,
+            start,
+            goal,
+            source_bounds=(-10.0, 10.0, -10.0, 10.0),
+            output_bounds=(-12.0, 12.0, -12.0, 12.0),
+            output_size=(120, 120),
+            normal_channels=None,
+        )
+        # Output centers are 9.9, 10.1, and 10.3 m.  The first two cells
+        # intersect the physical map; the third is pure canonical padding.
+        row = 60
+        self.assertEqual(float(result.valid_mask[0, row, 109]), 1.0)
+        self.assertEqual(float(result.valid_mask[0, row, 110]), 1.0)
+        self.assertEqual(float(result.valid_mask[0, row, 111]), 0.0)
 
     def test_disabled_map_path_is_bitwise_identity(self):
         map_tensor = torch.randn(3, 11, 9)

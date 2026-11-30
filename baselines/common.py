@@ -19,8 +19,8 @@ if hasattr(np, "core"):
 
 from dataLoader_dit import (  # noqa: E402
     erode_mask_for_vehicle,
-    generate_random_mask,
     normalize_mask,
+    STABILITY_MAP_SEMANTIC_VERSION,
 )
 from grad_optimizer import trajectory_validity_metrics  # noqa: E402
 from map_config import (  # noqa: E402
@@ -28,7 +28,9 @@ from map_config import (  # noqa: E402
     MAP_CONFIG,
     MAP_RESOLUTION,
     SAFETY_COST_CONFIG,
+    STABILITY_MAP_FILENAME,
 )
+from uav_mask import generate_uav_observation_mask  # noqa: E402
 
 
 def wrap_angle(yaw: np.ndarray) -> np.ndarray:
@@ -114,17 +116,31 @@ class PlanningTask:
     occupancy: np.ndarray
     cost_map: Optional[np.ndarray]
     mask_metadata: Dict[str, Any]
+    # Live terrain retains measured slopes at occupied cells for PMF raster
+    # interpolation. Dataset tasks already carry the checkpoint's stored channels.
+    measured_world_normals: Optional[np.ndarray] = None
 
 
-def load_environment(env_dir: Path) -> Dict[str, Any]:
+def load_environment(
+    env_dir: Path,
+    *,
+    stability_map_root: Optional[Path] = None,
+) -> Dict[str, Any]:
     env_dir = Path(env_dir)
     with open(env_dir / "map.p", "rb") as handle:
         env = pickle.load(handle)
     tensor = np.asarray(env["tensor"], dtype=np.float32)
-    stability_file = env_dir / "stability_map.npz"
+    stability_file = env_dir / STABILITY_MAP_FILENAME
+    if stability_map_root is not None:
+        cached = Path(stability_map_root) / f"{env_dir.name}.npz"
+        if cached.is_file():
+            stability_file = cached
     cost_map = None
     if stability_file.is_file():
         with np.load(stability_file) as stability:
+            if ("semantic_version" not in stability or
+                    str(stability["semantic_version"].item()) != STABILITY_MAP_SEMANTIC_VERSION):
+                raise ValueError(f"{stability_file}: rebuild evaluation field with the v5 heading criterion")
             cost_map = np.asarray(stability["cost_map"], dtype=np.float32)
     return {
         "environment": env_dir.name,
@@ -157,21 +173,41 @@ def build_task_mask(
     mask_seed: int,
     p_mask: float,
     map_mask: Optional[np.ndarray] = None,
+    bounds: Tuple[float, float, float, float] = MAP_CONFIG.bounds,
+    resolution: float = MAP_RESOLUTION,
 ) -> Tuple[np.ndarray, Dict[str, Any]]:
+    source_mask = (
+        np.ones(elevation.shape, dtype=np.float32)
+        if map_mask is None
+        else normalize_mask(map_mask, elevation.shape, source="map mask")
+    )
     if mask_mode == "full":
-        mask = np.ones(elevation.shape, dtype=np.float32)
+        mask = erode_mask_for_vehicle(
+            source_mask,
+            vehicle_radius_meters=SAFETY_COST_CONFIG.vehicle_radius_meters,
+            resolution=resolution,
+        )
         return mask, {"accepted_type": "full_map", "masked_fraction": 0.0}
-    if map_mask is not None:
-        mask = erode_mask_for_vehicle(map_mask)
-        return mask, {"accepted_type": "map_data"}
-    mask, metadata = generate_random_mask(
+    uav_mask, metadata = generate_uav_observation_mask(
         elevation.shape,
-        int(mask_seed) + int(path_id) * 1_000_003,
         expert_xy,
+        int(mask_seed) + int(path_id) * 1_000_003,
+        bounds=bounds,
+        resolution=resolution,
         p_mask=float(p_mask),
+        vehicle_radius_m=SAFETY_COST_CONFIG.vehicle_radius_meters,
         require_trajectory_clear=(mask_mode != "stage2_independent"),
         return_metadata=True,
     )
+    mask = erode_mask_for_vehicle(
+        source_mask * uav_mask,
+        vehicle_radius_meters=SAFETY_COST_CONFIG.vehicle_radius_meters,
+        resolution=resolution,
+    )
+    metadata = dict(metadata)
+    metadata["source"] = "uav"
+    metadata["source_mask_fraction"] = float(source_mask.mean())
+    metadata["final_mask_fraction"] = float(mask.mean())
     return mask, metadata
 
 
@@ -187,8 +223,9 @@ def make_task(
     mask_mode: str = "partial",
     mask_seed: int = 20260817,
     p_mask: float = 1.0,
+    stability_map_root: Optional[Path] = None,
 ) -> PlanningTask:
-    env = load_environment(env_dir)
+    env = load_environment(env_dir, stability_map_root=stability_map_root)
     expert = load_expert_path(env_dir, path_id)
     mask, metadata = build_task_mask(
         env["elevation"],
@@ -198,6 +235,8 @@ def make_task(
         mask_seed=mask_seed,
         p_mask=p_mask,
         map_mask=env["map_mask"],
+        bounds=env["bounds"],
+        resolution=env["resolution"],
     )
     return PlanningTask(
         environment=env["environment"],
@@ -220,27 +259,56 @@ def evaluate_xy_path(
     *,
     yaw: Optional[np.ndarray] = None,
     curvature: Optional[np.ndarray] = None,
+    endpoint_tangent_yaw: Optional[np.ndarray] = None,
     device: str = "cpu",
 ) -> Dict[str, Any]:
+    """Score a forward sampled path; use the independent task poses at both ends.
+
+    With XY/SE2 samples only, tangents are measured from the first and last
+    moving segments, and curvature is an estimate. Planners with native curve
+    derivatives can supply their exact endpoint tangents in world coordinates.
+    """
     if task.cost_map is None:
         raise FileNotFoundError(
             f"stability_map.npz missing for {task.environment}; cannot run hard validity"
         )
     path = np.asarray(path_xy, dtype=np.float64)
-    if path.ndim != 2 or path.shape[1] >= 3:
-        se2 = resample_se2(path)
-        dense = se2[:, :2]
-        est_yaw = se2[:, 2]
-        _, est_curvature = yaw_and_curvature_from_xy(dense)
+    dense_se2 = resample_se2(path)
+    dense = dense_se2[:, :2]
+    segments = np.diff(path[:, :2], axis=0)
+    lengths = np.linalg.norm(segments, axis=1)
+    moving = segments[lengths > 0.0]
+    if endpoint_tangent_yaw is None:
+        endpoint_tangents = np.full(2, np.nan)
+        if len(moving):
+            first_last = moving[[0, -1]]
+            endpoint_tangents = np.arctan2(first_last[:, 1], first_last[:, 0])
     else:
-        dense = resample_xy(path)
-        est_yaw, est_curvature = yaw_and_curvature_from_xy(dense)
-    yaw = est_yaw if yaw is None or np.asarray(yaw).shape[0] != dense.shape[0] else np.asarray(yaw)
-    curvature = (
-        est_curvature
-        if curvature is None or np.asarray(curvature).shape[0] != dense.shape[0]
-        else np.asarray(curvature)
-    )
+        endpoint_tangents = np.asarray(endpoint_tangent_yaw, dtype=np.float64)
+        if endpoint_tangents.shape != (2,):
+            raise ValueError("endpoint_tangent_yaw must contain the start and goal tangent yaw")
+    chord = np.r_[0., lengths.cumsum()]
+    sampling = np.linspace(0., chord[-1], len(dense))
+    if yaw is None:
+        yaw = dense_se2[:, 2].copy()
+        yaw[[0, -1]] = path[[0, -1], 2] if path.shape[1] >= 3 else endpoint_tangents
+    else:
+        yaw = np.asarray(yaw)
+        if yaw.shape == (len(path),):
+            aligned = wrap_angle(np.interp(sampling, chord, np.unwrap(yaw)))
+            aligned[[0, -1]] = yaw[[0, -1]]
+            yaw = aligned
+        elif yaw.shape != (len(dense),):
+            raise ValueError("yaw must align with path samples or the dense evaluation grid")
+    native_curvature = None
+    if curvature is None:
+        _, curvature = yaw_and_curvature_from_xy(dense)
+    else:
+        native_curvature = np.asarray(curvature)
+        if native_curvature.shape == (len(path),):
+            curvature = np.interp(sampling, chord, np.abs(native_curvature))
+        elif native_curvature.shape != (len(dense),):
+            raise ValueError("curvature must align with path samples or the dense evaluation grid")
     torch_device = torch.device(device)
     validity = trajectory_validity_metrics(
         torch.as_tensor(dense, dtype=torch.float32, device=torch_device)[None],
@@ -249,6 +317,11 @@ def evaluate_xy_path(
         analytic_yaw=torch.as_tensor(yaw, dtype=torch.float32, device=torch_device)[None],
         analytic_curvature=torch.as_tensor(
             curvature, dtype=torch.float32, device=torch_device
+        )[None],
+        analytic_curvature_audit=(None if native_curvature is None else
+            torch.as_tensor(native_curvature, dtype=torch.float32, device=torch_device)[None]),
+        endpoint_tangent_yaw=torch.as_tensor(
+            endpoint_tangents, dtype=torch.float32, device=torch_device
         )[None],
         d_safe=SAFETY_COST_CONFIG.hard_stability_margin_meters,
         mask=torch.as_tensor(task.mask, dtype=torch.float32, device=torch_device),
@@ -267,6 +340,7 @@ def evaluate_xy_path(
             scalar[key] = [float(item) for item in tensor.detach().cpu()]
     scalar["path_length_m"] = path_length(dense)
     scalar["chord_length_m"] = float(np.linalg.norm(task.goal[:2] - task.start[:2]))
+    scalar["curvature_source"] = "sampled_xy_estimate" if native_curvature is None else "provided_samples"
     return scalar
 
 
@@ -277,6 +351,7 @@ def infeasible_result(reason: str) -> Dict[str, Any]:
         "stability_ok": False,
         "curvature_ok": False,
         "endpoint_yaw_ok": False,
+        "endpoint_position_ok": False,
         "failure_reason": reason,
         "path_length_m": None,
     }
@@ -296,12 +371,35 @@ def summarize_records(records: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
         if item.get("strict_valid") and item.get("path_length_m") is not None
     ]
     times = [float(item["planning_time_s"]) for item in records if "planning_time_s" in item]
+    found_times = [
+        float(item["planning_time_s"])
+        for item in records
+        if item.get("found") and "planning_time_s" in item
+    ]
     times_sorted = sorted(times)
     p95 = times_sorted[int(0.95 * (len(times_sorted) - 1))] if times_sorted else None
+    end_to_end_times = [
+        float(item["end_to_end_time_s"])
+        for item in records
+        if "end_to_end_time_s" in item
+    ]
+    map_setup_times = [
+        float(item["map_setup_time_s"])
+        for item in records
+        if "map_setup_time_s" in item
+    ]
     return {
         "count": len(records),
+        "found_count": len(planned),
         "found_rate": float(len(planned) / n),
+        "joint_pass_count": sum(bool(item.get("strict_valid")) for item in planned),
         "feasible_at_1": _rate("strict_valid"),
+        "pass_given_found": {
+            key: (sum(bool(item[key]) for item in planned) / len(planned)
+                  if planned and all(key in item for item in planned) else None)
+            for key in ("forbidden_region_ok", "stability_ok", "curvature_ok",
+                        "endpoint_position_ok", "endpoint_yaw_ok", "strict_valid")
+        },
         "forbidden_pass": _rate("forbidden_region_ok"),
         "stability_pass": _rate("stability_ok"),
         "curvature_pass": _rate("curvature_ok"),
@@ -309,6 +407,15 @@ def summarize_records(records: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
         "mean_feasible_length_m": float(np.mean(lengths)) if lengths else None,
         "mean_planning_time_s": float(np.mean(times)) if times else None,
         "p95_planning_time_s": p95,
+        "mean_planning_time_found_s": (
+            float(np.mean(found_times)) if found_times else None
+        ),
+        "mean_end_to_end_time_s": (
+            float(np.mean(end_to_end_times)) if end_to_end_times else None
+        ),
+        "mean_map_setup_time_s": (
+            float(np.mean(map_setup_times)) if map_setup_times else None
+        ),
     }
 
 
