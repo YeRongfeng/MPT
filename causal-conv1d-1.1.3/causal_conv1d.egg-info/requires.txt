@@ -1,4 +1,0 @@
-buildtools
-ninja
-packaging
-torch

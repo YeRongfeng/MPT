@@ -262,7 +262,8 @@ python3 -m tools.data.generate_stability_maps \
 - `tests/` 统一保存测试相关内容：根目录是正式回归测试，`tests/legacy/`
   是旧手工检查，`tests/audits/` 是一次性研究试验区。
 - `docs/` 保存当前正式协议和旧方法文档。
-- `legacy/` 保存已废弃的 OMPL、RRT*、Dubins、MPNet 等实现。
+- `archive/` 保存本机历史脚本、实验产物和已废弃的 OMPL、RRT*、Dubins、MPNet 实现。迁移前的目录结构可在 Git 标签 `archive/pre-reorg-20261202` 查阅。
+- `data/datasets/` 和 `data/releases/` 提供冻结数据集与模型的稳定名称，来源和使用说明见各自的 `MANIFEST.json`。
 - `tests/audits/` 只保存一次性研究审计、配套测试、协议和报告，该子目录不进入
   Git。
 
