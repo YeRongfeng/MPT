@@ -35,12 +35,15 @@ from posterior_pipeline import (
     DIRECT_COST_MGDA_COMPONENTS,
     DirectCostEpochDataset,
     REPRESENTATION_SEMANTIC_VERSION,
+    _admit_stage2_mask_batch,
     _decanonicalize_geometry,
     _direct_cost_validation_is_admissible,
     _direct_cost_validation_key,
     _direct_cost_epoch_statistics,
     _log_numeric_tree,
     _make_tensorboard_writer,
+    _mask_generation_semantics,
+    _pcseg_mask_metadata,
     _require_canonicalization_semantics,
     _require_current_mask_semantics,
     _require_demo_target_semantics,
@@ -48,6 +51,7 @@ from posterior_pipeline import (
     _require_mask_configuration,
     _require_privileged_cost_semantics,
     _require_stage2_prior_physical_config,
+    _uav_survey_semantics,
     evaluate_direct_cost_stage2,
     fixed_validation_indices_per_environment,
     load_model,
@@ -686,9 +690,7 @@ def _save_pmta_checkpoint(
         canonical_resolution=float(CANONICAL_MAP_CONFIG.resolution),
         mask_composition_semantics=CANONICAL_MASK_COMPOSITION_SEMANTICS,
         stability_query_frame="physical_after_decanonicalization",
-        uav_survey_semantics=(
-            "independent_canonical_survey_with_demo_corridor_v1"
-        ),
+        uav_survey_semantics=_uav_survey_semantics(args.mask_source),
         stage2_validation_data=str(
             Path(args.stage2_validation_data).resolve()
         ),
@@ -705,7 +707,12 @@ def _save_pmta_checkpoint(
         mgda_gradient_semantics=(
             "pmta_raw_FSK_full_parameter_exact_active_set_v1"
         ),
-        mask_generation_semantics=STAGE2_MASK_GENERATION_SEMANTICS,
+        mask_generation_semantics=(
+            _mask_generation_semantics(args.mask_source, stage2=True)
+            if args.mask_source == "uav_v3" else STAGE2_MASK_GENERATION_SEMANTICS
+        ),
+        mask_source=args.mask_source,
+        **_pcseg_mask_metadata(args, stage2=True),
         mask_seed=args.mask_seed,
         p_mask=args.stage2_p_mask,
         stage1_p_mask=getattr(args, "p_mask", None),
@@ -877,6 +884,7 @@ def train_stage2_pmta(args, device):
         p_mask=args.stage2_p_mask,
         mask_mode="stage2_independent",
         mask_source=args.mask_source,
+        enable_extra_obstacles=getattr(args, "enable_extra_obstacles", None),
         vehicle_radius_meters=args.vehicle_radius_meters,
         environment_names=environment_split["train"],
         dynamic_mask_noise=False,
@@ -892,6 +900,7 @@ def train_stage2_pmta(args, device):
         p_mask=args.stage2_p_mask,
         mask_mode="stage2_independent",
         mask_source=args.mask_source,
+        enable_extra_obstacles=getattr(args, "enable_extra_obstacles", None),
         vehicle_radius_meters=args.vehicle_radius_meters,
         environment_names=environment_split["validation"],
         dynamic_mask_noise=False,
@@ -1086,6 +1095,9 @@ def train_stage2_pmta(args, device):
             miniters=log_every,
         )
         for batch in progress:
+            batch = _admit_stage2_mask_batch(batch)
+            if batch is None:
+                continue
             if (
                 args.stage2_max_updates is not None
                 and global_update >= int(args.stage2_max_updates)

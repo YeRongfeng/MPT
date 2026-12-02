@@ -33,7 +33,8 @@ def test_hidden_bytes_cannot_change_any_score_or_selection():
     geo['position'][0, :70, 0] = .01
     audit = peaks(1., .8, .5)
     initial = score_visible_candidates(image, geo, audit)
-    assert initial['mask_violation_count'].tolist() == [70, 200, 200]
+    assert initial['visible_points'].tolist() == [130, 0, 0]
+    assert initial['mask_violation_count'].tolist() == [208, 598, 598]
     assert initial['vis_stab_ok'].tolist() == [True, False, False]
     for hidden in (1e30, -1e30, float('nan')):
         image[:, :3, :, 60:] = hidden
@@ -41,6 +42,23 @@ def test_hidden_bytes_cannot_change_any_score_or_selection():
         for key, value in current.items():
             assert value.isfinite().all() and torch.equal(value, initial[key]), key
         assert _select(current) == _select(initial)
+
+
+def test_segment_third_catches_a_corner_between_visible_waypoints():
+    image = observation()
+    xy = torch.tensor([[-.015, .025]] * 100 + [[.047, -.028]] * 100)
+    geo = dict(position=xy[None], yaw=torch.zeros(1, 200))
+    baseline = score_visible_candidates(image, geo, peaks(.4))
+    image[:, 3, 60, 60] = 0  # The [0, .2) x [0, .2) cell.
+    score = score_visible_candidates(image, geo, peaks(.4))
+    assert baseline['gate_all_ok'].item()
+    assert score['visible_points'].item() == 200
+    assert score['mask_violation_count'].item() == 1
+    assert score['mask_violation_mean'].item() == pytest.approx(1 / 598)
+    assert not score['mask_ok'].item() and not score['gate_all_ok'].item()
+    for key in ('curv_ok', 'vis_min_stability', 'vis_stab_ok',
+                'vis_stab_violation_max', 'vis_stab_violation_mean'):
+        assert torch.equal(score[key], baseline[key])
 
 
 def test_yaw_v5_sign_and_metric_margin_in_rotated_frames():

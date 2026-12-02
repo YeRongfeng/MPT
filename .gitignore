@@ -47,6 +47,7 @@ baselines/evaluation_results/**/*.map
 # Bulk numerical artifacts
 *.npy
 *.npz
+!/tests/fixtures/reorg_golden_snapshot.npz
 
 # Training and runtime outputs
 /checkpoints/
@@ -56,6 +57,7 @@ baselines/evaluation_results/**/*.map
 /tensorboard/
 
 # Project data and experiment outputs
+/archive/
 /data/
 /predictions/
 /evaluation_results/
@@ -67,6 +69,7 @@ baselines/evaluation_results/**/*.map
 refine-logs/
 log.log
 *.log
+*.tar.gz
 
 # Machine-local Codex/ARIS skill symlinks
 .agents/skills/*

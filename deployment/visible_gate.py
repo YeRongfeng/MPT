@@ -61,11 +61,7 @@ def _support_margin(normals, yaw):
 
 @torch.inference_mode()
 def score_visible_candidates(map_input, geometry, curvature_1001, *, curvature_limit=1.6):
-    """Sample the 200 canonical points with the hard evaluator's nearest-cell lookup.
-
-    The ground-truth evaluator also checks segment interiors and physical map
-    boundaries. The gate checks the bounds of its own canonical observation.
-    """
+    """Check visibility at vertices and segment thirds, and stability at vertices."""
     if map_input.shape != (1, 4, *GRID.map_shape):
         raise ValueError("Expected a single canonical observed map")
     xy, yaw = geometry['position'], geometry['yaw']
@@ -77,6 +73,16 @@ def score_visible_candidates(map_input, geometry, curvature_1001, *, curvature_l
     grid = (cell / (GRID.grid_size - 1) * 2 - 1).unsqueeze(0)
     sampled = F.grid_sample(map_input, grid, mode='nearest', padding_mode='border', align_corners=True)[0]
     visible = in_bounds & (sampled[3] > .5)
+    inner_xy = torch.cat((xy[:, :-1].lerp(xy[:, 1:], 1 / 3),
+                          xy[:, :-1].lerp(xy[:, 1:], 2 / 3)), dim=1)
+    inner_bounds = ((inner_xy >= -half) & (inner_xy < half)).all(-1)
+    inner_cell = (inner_xy + half) / GRID.resolution - .5
+    inner_grid = (inner_cell / (GRID.grid_size - 1) * 2 - 1).unsqueeze(0)
+    inner_mask = F.grid_sample(map_input[:, 3:4], inner_grid, mode='nearest',
+                               padding_mode='border', align_corners=True)[0, 0]
+    inner_visible = inner_bounds & (inner_mask > .5)
+    missing = (~visible).sum(1) + (~inner_visible).sum(1)
+    mask_ok = missing == 0
     # Mask before arithmetic, including when hidden bytes contain NaNs.
     normals = torch.where(visible[..., None], sampled[:3].permute(1, 2, 0), 0.)
     margin = _support_margin(normals, yaw)
@@ -87,14 +93,13 @@ def score_visible_candidates(map_input, geometry, curvature_1001, *, curvature_l
     peak = curvature_1001.abs().amax(1)
     excess = (peak - curvature_limit).relu()
     curv_ok = excess <= SAFETY.hard_constraint_epsilon
-    missing = (~visible).sum(1)
     stab_ok = (visible_count > 0) & (minimum > 0)
-    return dict(peak_curvature=peak, curv_excess=excess, curv_ok=curv_ok, mask_ok=missing == 0,
-                mask_violation_count=missing, mask_violation_mean=(~visible).float().mean(1),
+    return dict(peak_curvature=peak, curv_excess=excess, curv_ok=curv_ok, mask_ok=mask_ok,
+                mask_violation_count=missing, mask_violation_mean=missing.float() / (3 * xy.shape[1] - 2),
                 visible_points=visible_count, vis_min_stability=minimum, vis_stab_ok=stab_ok,
                 vis_stab_violation_max=violation.amax(1),
                 vis_stab_violation_mean=violation.sum(1) / visible_count.clamp_min(1),
-                gate_all_ok=curv_ok & (missing == 0) & stab_ok)
+                gate_all_ok=curv_ok & mask_ok & stab_ok)
 
 
 def _select(scores):

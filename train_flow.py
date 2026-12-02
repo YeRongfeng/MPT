@@ -60,12 +60,21 @@ def build_parser():
     )
     parser.add_argument(
         "--mask_source",
-        choices=("uav", "uav_forest", "legacy"),
+        choices=("uav", "uav_forest", "uav_v3", "legacy"),
         default="uav",
         help=(
-            "Stage 1 mask source: uav=continuous accumulated nadir-LiDAR "
-            "footprints plus local circular obstacles; uav_forest=forest_v2; legacy=old ellipses."
+            "Mask source: uav=continuous accumulated nadir-LiDAR "
+            "footprints plus local circular obstacles; uav_forest=forest_v2; uav_v3=coverage, viewshed and point-cloud obstacles; legacy=old ellipses."
         ),
+    )
+    extra_obstacles = parser.add_mutually_exclusive_group()
+    extra_obstacles.add_argument(
+        "--enable_extra_obstacles", dest="enable_extra_obstacles", action="store_true",
+        default=None, help="为 uav_v3 加入额外合成障碍。Stage 2 默认启用。",
+    )
+    extra_obstacles.add_argument(
+        "--no_enable_extra_obstacles", dest="enable_extra_obstacles", action="store_false",
+        help="关闭 uav_v3 额外合成障碍。Stage 1 默认关闭。",
     )
     parser.add_argument(
         "--max_contexts",

@@ -47,7 +47,7 @@ from path_inputs import (
     build_masked_normal_input,
     erode_mask_for_vehicle,
 )
-from uav_mask import generate_uav_observation_mask
+from uav_mask import generate_uav_observation_mask, generate_uav_v3_observation_mask
 from geometry.canonicalization import (
     canonicalize_map,
     canonicalize_trajectory,
@@ -2342,6 +2342,7 @@ class UnevenPathDataLoader(Dataset):
         encode_gauge_state=None,
         data_protocol="legacy",
         constrained_target_cache=None,
+        enable_extra_obstacles: bool | None = None,
     ):
         if data_protocol not in {"legacy", "scout"}:
             raise ValueError("data_protocol must be legacy or scout")
@@ -2374,9 +2375,13 @@ class UnevenPathDataLoader(Dataset):
                 "mask_mode 必须为 stage1_demo_valid 或 stage2_independent"
             )
         self.mask_mode = mask_mode
-        if mask_source not in {"uav", "uav_forest", "legacy"}:
-            raise ValueError("mask_source 必须为 uav、uav_forest 或 legacy")
+        if mask_source not in {"uav", "uav_forest", "uav_v3", "legacy"}:
+            raise ValueError("mask_source 必须为 uav、uav_forest、uav_v3 或 legacy")
         self.mask_source = mask_source
+        self.enable_extra_obstacles = (
+            mask_mode == "stage2_independent"
+            if enable_extra_obstacles is None else bool(enable_extra_obstacles)
+        )
         self.vehicle_radius_meters = float(vehicle_radius_meters)
         if encode_gauge_state is not None:
             if encode_path_coordinates:
@@ -2410,6 +2415,31 @@ class UnevenPathDataLoader(Dataset):
                 raise FileNotFoundError(f"环境目录不存在: {env_path}")
             if not osp.isfile(osp.join(env_path, "map.p")):
                 raise FileNotFoundError(f"环境缺少 map.p: {env_path}")
+
+            if self.mask_source == "uav_v3" and self.mask_mode == "stage2_independent":
+                # Build task indices from the endpoint manifest without opening path pickles.
+                with open(osp.join(env_path, "map.p"), "rb") as handle:
+                    task_endpoints = pickle.load(handle).get("task_endpoints")
+                if task_endpoints is None:
+                    task_file = osp.join(env_path, "task_endpoints.json")
+                    if not osp.isfile(task_file):
+                        raise FileNotFoundError(f"uav_v3 needs an endpoint manifest: {env_path}")
+                    import json
+                    with open(task_file, encoding="utf-8") as handle:
+                        task_endpoints = json.load(handle)
+                if not task_endpoints:
+                    raise ValueError(f"uav_v3 endpoint manifest is empty: {env_path}")
+                if not hasattr(self, "_v3_task_endpoints"):
+                    self._v3_task_endpoints = {}
+                self._v3_task_endpoints[env_name] = {
+                    int(index): np.asarray(poses, dtype=np.float32)
+                    for index, poses in task_endpoints.items()
+                }
+                self.indexDict.extend(
+                    (self.env_index[env_name], index)
+                    for index in sorted(self._v3_task_endpoints[env_name])
+                )
+                continue
 
             # 保存真实路径编号，不再假定 path 文件必须从0开始连续编号。
             path_indices = []
@@ -2594,6 +2624,12 @@ class UnevenPathDataLoader(Dataset):
             'valid_mask': np.asarray(map_data.get('valid_mask', np.ones(map_tensor.shape[:2])), bool),
         }
 
+        if "obstacle_mask" in map_data:
+            env_static["obstacle_mask"] = normalize_mask(
+                map_data["obstacle_mask"], map_tensor.shape[:2],
+                source=f"{map_file}['obstacle_mask']",
+            )
+
         if (self.compute_stability_map or self._constrained_target_cache is not None) and self.use_precomputed_stability and not scout_protocol:
             stability_file = osp.join(env_path, self.stability_map_filename)
             if osp.exists(stability_file):
@@ -2628,6 +2664,118 @@ class UnevenPathDataLoader(Dataset):
         self.env_static_cache[env_name] = env_static
         return env_static
     
+    @staticmethod
+    def _v3_scalar_raster(raster, env_static, start_t, goal_t):
+        return canonicalize_map(
+            torch.from_numpy(raster)[None], start_t, goal_t,
+            source_bounds=env_static["bounds"], normal_channels=None, mode="nearest",
+            output_bounds=CANONICAL_OUTPUT_BOUNDS, output_size=CANONICAL_MAP_CONFIG.map_shape,
+        ).values.numpy()[0]
+
+    def _make_uav_v3_mask(
+        self, idx, variant, values, env_static, start_t, goal_t, endpoints,
+        configuration_support, trajectory=None, additional_required_paths=(),
+    ):
+        obstacle = env_static.get("obstacle_mask")
+        if obstacle is not None:
+            obstacle = self._v3_scalar_raster(obstacle, env_static, start_t, goal_t)
+        return generate_uav_v3_observation_mask(
+            CANONICAL_MAP_CONFIG.map_shape, trajectory,
+            self.mask_seed + int(idx) * 1_000_003 + int(variant) * 15_485_863,
+            elevation=values[0], base_obstacle_mask=obstacle,
+            bounds=CANONICAL_OUTPUT_BOUNDS, resolution=CANONICAL_RESOLUTION,
+            p_mask=self.p_mask if self.partial_observation else 0.0,
+            vehicle_radius_m=self.vehicle_radius_meters,
+            endpoint_corridor_m=SAFETY_COST_CONFIG.endpoint_mask_corridor_meters,
+            require_trajectory_clear=self.mask_mode == "stage1_demo_valid",
+            enable_extra_obstacles=self.enable_extra_obstacles,
+            start_pose=endpoints[0], goal_pose=endpoints[1],
+            configuration_support=configuration_support,
+            additional_required_paths=additional_required_paths,
+            return_metadata=True,
+        )
+
+    def _get_uav_v3_task(self, idx, env_index, path_index, env_name, env_static,
+                         mask_variant, noise_seed, return_mask_metadata):
+        physical = torch.from_numpy(self._v3_task_endpoints[env_name][path_index])
+        start_t, goal_t = physical.unbind()
+        canonical = canonicalize_map(
+            torch.from_numpy(env_static["map_tensor"]).permute(2, 0, 1), start_t, goal_t,
+            source_bounds=env_static["bounds"], normal_channels=(1, 2, 3),
+            output_bounds=CANONICAL_OUTPUT_BOUNDS, output_size=CANONICAL_MAP_CONFIG.map_shape,
+        )
+        values = canonical.values.numpy()
+        endpoints = canonicalize_trajectory(physical, start_t, goal_t)
+        support = (canonical.valid_mask.numpy()[0] > 0.999).astype(np.float32)
+        source_mask = np.ones_like(support)
+        if env_static["mask"] is not None:
+            source_mask = self._v3_scalar_raster(erode_mask_for_vehicle(
+                env_static["mask"], vehicle_radius_meters=self.vehicle_radius_meters,
+                resolution=env_static["resolution"],
+            ), env_static, start_t, goal_t)
+        configuration_support = support * source_mask
+        visible, metadata = self._make_uav_v3_mask(
+            idx, mask_variant, values, env_static, start_t, goal_t,
+            endpoints.numpy(), configuration_support,
+        )
+        configuration = erode_mask_for_vehicle(
+            visible, vehicle_radius_meters=self.vehicle_radius_meters, resolution=CANONICAL_RESOLUTION,
+        )
+        mask = configuration_support * configuration
+        effective_noise_seed = noise_seed
+        if noise_seed is None and not self.dynamic_mask_noise:
+            effective_noise_seed = (
+                self.mask_seed + int(idx) * 1_000_003 + int(mask_variant) * 15_485_863
+                + MASK_NOISE_SEED_OFFSET
+            )
+        encoded = build_masked_normal_input(values[1:4].transpose(1, 2, 0), mask, effective_noise_seed)
+        if not self.include_mask:
+            encoded = encoded[..., :3]
+        result = {
+            "map": torch.from_numpy(encoded).permute(2, 0, 1),
+            "start_pose": endpoints[0], "goal_pose": endpoints[1],
+            "physical_start_pose": start_t, "physical_goal_pose": goal_t,
+            "elevation": canonical.values[0],
+            "physical_elevation": torch.from_numpy(env_static["elevation"]),
+            "mask": torch.from_numpy(mask), "canonical_map": canonical.values,
+            "support_valid": torch.from_numpy(support),
+            "canonical_valid_mask": torch.from_numpy(support),
+            "source_mask": torch.from_numpy(source_mask), "uav_visible": torch.from_numpy(visible),
+            "uav_configuration_mask": torch.from_numpy(configuration),
+            "config_space_connected": torch.tensor(metadata["config_space_connected"]),
+            "dataset_index": torch.tensor(idx), "env_index": torch.tensor(env_index),
+            "path_index": torch.tensor(path_index), "mask_variant": torch.tensor(int(mask_variant)),
+            "mask_noise_seed": torch.tensor(-1 if effective_noise_seed is None else effective_noise_seed),
+        }
+        if self.compute_stability_map:
+            if self.data_protocol == "scout":
+                result["scout_env_path"] = osp.abspath(osp.join(self.dataFolder, env_name))
+            else:
+                if "cost_map" not in env_static:
+                    yaw_stability = compute_map_yaw_bins(
+                        env_static["normal_x"], env_static["normal_y"], env_static["normal_z"],
+                        yaw_bins=MAP_YAW_BINS,
+                    )
+                    cost_map = generate_sdf_from_yaw_stability(
+                        yaw_stability, voxel_size_xy=MAP_RESOLUTION,
+                        yaw_weight=SAFETY_COST_CONFIG.yaw_esdf_weight,
+                    )
+                    env_static["yaw_stability"] = np.asarray(yaw_stability, dtype=np.float32)
+                    env_static["cost_map"] = np.asarray(cost_map, dtype=np.float32)
+                result["normals"] = torch.from_numpy(env_static["encoded_input"]).permute(2, 0, 1)
+                for key in ("yaw_stability", "cost_map"):
+                    result[key] = torch.from_numpy(env_static[key])
+        if return_mask_metadata:
+            result["mask_metadata"] = dict(metadata, source="uav_v3", mask_profile=self.mask_mode)
+        return result
+
+    def _reject_uav_v3_demo(self, idx, reason):
+        from geometry.constrained_training import RejectedTarget
+        self.canonical_rejection_count += 1
+        counts = self.canonical_rejection_reason_counts
+        counts[reason] = counts.get(reason, 0) + 1
+        return RejectedTarget(int(idx), (reason,))
+
     def get_item(
         self,
         idx,
@@ -2648,6 +2796,11 @@ class UnevenPathDataLoader(Dataset):
         path_file = osp.join(env_path, f'path_{path_index}.p')
 
         env_static = self._get_env_static_data(env_name)
+        if self.mask_source == "uav_v3" and self.mask_mode == "stage2_independent":
+            return self._get_uav_v3_task(
+                idx, env_index, path_index, env_name, env_static,
+                mask_variant, noise_seed, return_mask_metadata,
+            )
         elevation = env_static['elevation']
         normal_x = env_static['normal_x']
         normal_y = env_static['normal_y']
@@ -2694,8 +2847,10 @@ class UnevenPathDataLoader(Dataset):
             bounds=CANONICAL_OUTPUT_BOUNDS,
             resolution=CANONICAL_RESOLUTION,
         ):
-            self.canonical_rejection_count += 1
             reason = "canonical_demo_out_of_support"
+            if self.mask_source == "uav_v3":
+                return self._reject_uav_v3_demo(idx, reason)
+            self.canonical_rejection_count += 1
             self.canonical_rejection_reason_counts[reason] = (
                 self.canonical_rejection_reason_counts.get(reason, 0) + 1
             )
@@ -2837,7 +2992,28 @@ class UnevenPathDataLoader(Dataset):
             # the yaw corridors even when the B-spline tangent differs slightly.
             mask_trajectory = np.column_stack([dense_trajectory[:, :2], np.zeros(len(dense_trajectory))])
             mask_trajectory[[0, -1], 2] = trajectory[[0, -1], 2]
-        if self.partial_observation:
+        if self.mask_source == "uav_v3":
+            required_paths = [trajectory]
+            if path_coordinates is not None and self._constrained_target_cache is None:
+                with torch.no_grad():
+                    controls = self._path_representation.decode_control_points(
+                        path_coordinates, torch.from_numpy(canonical_start_pose),
+                        torch.from_numpy(canonical_goal_pose),
+                    )[0].numpy()
+                from geometry.constrained_training import fitting_matrices
+                dense_trajectory = (fitting_matrices()["audit"][0][::10] @ controls).astype(np.float32)
+                required_paths.append(dense_demo_bspline(trajectory))
+            uav_visible, mask_metadata = self._make_uav_v3_mask(
+                idx, mask_variant, canonical_values, env_static, start_t, goal_t,
+                np.stack([canonical_start_pose, canonical_goal_pose]),
+                support_valid * source_mask_canonical, dense_trajectory, required_paths,
+            )
+            mask_source = self.mask_source
+            if mask_metadata["pcseg_obstacle_demo_conflict"]:
+                return self._reject_uav_v3_demo(idx, "pcseg_obstacle_demo_conflict")
+            if not mask_metadata["demo_mask_valid"]:
+                return self._reject_uav_v3_demo(idx, "canonical_dense_demo_out_of_support")
+        elif self.partial_observation:
             uav_visible, mask_metadata = self._make_partial_mask(
                 idx,
                 CANONICAL_MAP_CONFIG.map_shape,
@@ -3196,7 +3372,7 @@ class UnevenPathDataLoader(Dataset):
             from geometry.scout_generation import CONTRACT
             result['curvature_limit'] = torch.tensor(CONTRACT['curvature_limit_m_inv'], dtype=torch.float32)
             result['dense_target_trajectory'] = torch.from_numpy(dense_trajectory.copy()).float()
-        if self._constrained_target_cache is not None:
+        if self._constrained_target_cache is not None or self.mask_source == "uav_v3":
             result['dense_target_trajectory'] = torch.from_numpy(dense_trajectory.copy()).float()
         if path_coordinates is not None:
             result["path_coordinates"] = path_coordinates.clone()

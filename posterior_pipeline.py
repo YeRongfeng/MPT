@@ -79,7 +79,9 @@ from geometry.canonicalization import (
     decanonicalize_residual,
     decanonicalize_trajectory,
 )
+from geometry.pointcloud_segmentation import OBSTACLE_SEGMENTATION_SEMANTICS
 from mgda_utils import solve_mgda_active_set
+from uav_mask import UAV_V3_MASK_GENERATION_SEMANTICS, _v3_cells
 from geometry.constrained_training import (
     RejectedTarget, collate_admitted_targets, target_contract, CONSTRAINED_TARGET_VERSIONS,
     TARGET_SEMANTICS as CONSTRAINED_TARGET_SEMANTICS,
@@ -331,6 +333,7 @@ def make_partial_dataset(
     compute_stability_if_missing=False,
     data_protocol="legacy",
     constrained_target_cache=None,
+    enable_extra_obstacles=None,
 ):
     """创建部分观测数据集。
 
@@ -378,6 +381,7 @@ def make_partial_dataset(
         encode_path_coordinates=True,
         data_protocol=data_protocol,
         constrained_target_cache=constrained_target_cache,
+        enable_extra_obstacles=enable_extra_obstacles,
     )
     return dataset, envs
 
@@ -706,7 +710,7 @@ def _require_canonicalization_semantics(checkpoint):
         "canonical_resolution": float(CANONICAL_MAP_CONFIG.resolution),
         "mask_composition_semantics": CANONICAL_MASK_COMPOSITION_SEMANTICS,
         "stability_query_frame": "physical_after_decanonicalization",
-        "uav_survey_semantics": "independent_canonical_survey_with_demo_corridor_v1",
+        "uav_survey_semantics": _uav_survey_semantics(checkpoint.get("mask_source", "uav")),
     }
     missing = {
         key: value
@@ -763,6 +767,8 @@ def _require_mask_configuration(checkpoint, args, *, p_mask=None):
     expected_probability = args.p_mask if p_mask is None else p_mask
     if checkpoint.get("mask_source", "uav") != getattr(args, "mask_source", "uav"):
         raise ValueError("Checkpoint mask_source differs from the requested distribution")
+    if getattr(args, "mask_source", "uav") == "uav_v3":
+        _require_pcseg_mask_configuration(checkpoint, args, stage2=p_mask is not None)
     if (
         stored_seed != args.mask_seed
         or stored_probability is None
@@ -789,7 +795,36 @@ def _require_privileged_cost_semantics(checkpoint, expected=PRIVILEGED_COST_SEMA
         )
 
 
+def _uav_survey_semantics(mask_source):
+    if mask_source == "uav_v3":
+        return UAV_V3_MASK_GENERATION_SEMANTICS
+    return "independent_canonical_survey_with_demo_corridor_v1"
+
+
+def _extra_obstacles_enabled(args, *, stage2=False):
+    configured = getattr(args, "enable_extra_obstacles", None)
+    return stage2 if configured is None else bool(configured)
+
+
+def _pcseg_mask_metadata(args, *, stage2=False):
+    return {
+        "enable_extra_obstacles": _extra_obstacles_enabled(args, stage2=stage2),
+        "obstacle_segmentation_semantics": (
+            OBSTACLE_SEGMENTATION_SEMANTICS if args.mask_source == "uav_v3" else None
+        ),
+    }
+
+
+def _require_pcseg_mask_configuration(checkpoint, args, *, stage2=False):
+    if args.mask_source == "uav_v3":
+        for key, value in _pcseg_mask_metadata(args, stage2=stage2).items():
+            if checkpoint.get(key) != value:
+                raise ValueError(f"Checkpoint {key} differs from the requested distribution")
+
+
 def _mask_generation_semantics(mask_source, *, stage2=False):
+    if mask_source == "uav_v3":
+        return UAV_V3_MASK_GENERATION_SEMANTICS
     if mask_source == "uav_forest":
         return FOREST_MASK_GENERATION_SEMANTICS
     if mask_source == "uav":
@@ -800,6 +835,9 @@ def _mask_generation_semantics(mask_source, *, stage2=False):
 
 
 def _mask_distribution(mask_source, *, stage2=False):
+    if mask_source == "uav_v3":
+        return ("endpoint_only_uav_coverage_viewshed_pcseg_v3" if stage2
+                else "uav_coverage_viewshed_pcseg_v3_demo_admitted")
     if stage2:
         return {
             "uav": "resampled_each_round_local_intervention_with_bounded_demo_blockage_and_endpoint_yaw_corridors",
@@ -1687,6 +1725,29 @@ def _require_stage1_objective(checkpoint, objective_config):
     raise ValueError("Checkpoint Stage-1 objective/noise protocol does not match the current configuration")
 
 
+@torch.no_grad()
+def _stage1_uav_v3_validation(model, batch, device, generator):
+    """Count mask failures of fixed-source proposals on endpoint-only tasks."""
+    start, goal = normalize_poses(
+        batch["start_pose"], batch["goal_pose"], model.coordinate_scale, device,
+    )
+    source = model.project_zero_sum(torch.randn(
+        len(start), model.num_edges, 2, device=device, generator=generator,
+    ))
+    state = model.sample_pmf_onestep(
+        batch["map"].to(device), start, goal, source_noise=source, return_residual=True,
+    )
+    paths = _decode_geometry(model, state, start, goal)["position"].cpu().numpy()
+    failures = 0
+    for path, mask, connected in zip(paths, batch["mask"].numpy(), batch["config_space_connected"]):
+        if not bool(connected) or not np.isfinite(path).all():
+            failures += 1
+            continue
+        cells, within = _v3_cells(path, mask.shape, CANONICAL_OUTPUT_BOUNDS, CANONICAL_MAP_CONFIG.resolution)
+        failures += int(not within or not np.all(mask[cells] > 0.5))
+    return failures, len(paths)
+
+
 def train_stage1(args, device):
     """Stage 1：仅用部分观测条件和示范轨迹训练基础生成器。"""
     data_protocol = getattr(args, "data_protocol", "legacy")
@@ -1742,6 +1803,7 @@ def train_stage1(args, device):
         raise ValueError("Stage 1 location supervision requires the location conditioning branch and a nonnegative weight")
     if location_conditioning:
         objective_config.update(location_conditioning=True, location_weight=location_weight)
+    uav_v3 = args.mask_source == "uav_v3"
     dynamic_train_noise = args.stage1_mask_noise_mode == "legacy_random"
     train_set, train_envs = make_partial_dataset(
         args.dataFolder,
@@ -1750,6 +1812,7 @@ def train_stage1(args, device):
         p_mask=args.p_mask,
         mask_mode="stage1_demo_valid",
         mask_source=args.mask_source,
+        enable_extra_obstacles=getattr(args, "enable_extra_obstacles", None),
         vehicle_radius_meters=args.vehicle_radius_meters,
         environment_names=environment_split["train"],
         dynamic_mask_noise=dynamic_train_noise,
@@ -1762,14 +1825,15 @@ def train_stage1(args, device):
         "val",
         mask_seed=args.mask_seed,
         p_mask=args.p_mask,
-        mask_mode="stage1_demo_valid",
+        mask_mode="stage2_independent" if uav_v3 else "stage1_demo_valid",
         mask_source=args.mask_source,
+        enable_extra_obstacles=_extra_obstacles_enabled(args),
         vehicle_radius_meters=args.vehicle_radius_meters,
         environment_names=environment_split["validation"],
         dynamic_mask_noise=False,
         expected_environment_count=None,
         data_protocol=data_protocol,
-        constrained_target_cache=(output/'target_cache_yaw_v5/val' if constrained_targets else None),
+        constrained_target_cache=(output/'target_cache_yaw_v5/val' if constrained_targets and not uav_v3 else None),
     )
     noise_eval_set, _ = make_partial_dataset(
         args.dataFolder,
@@ -1778,14 +1842,15 @@ def train_stage1(args, device):
         compute_stability_map=False,
         mask_seed=args.mask_seed,
         p_mask=args.p_mask,
-        mask_mode="stage1_demo_valid",
+        mask_mode="stage2_independent" if uav_v3 else "stage1_demo_valid",
         mask_source=args.mask_source,
+        enable_extra_obstacles=_extra_obstacles_enabled(args),
         vehicle_radius_meters=args.vehicle_radius_meters,
         environment_names=environment_split["validation"],
         dynamic_mask_noise=False,
         expected_environment_count=None,
         data_protocol=data_protocol,
-        constrained_target_cache=(output/'target_cache_yaw_v5/val' if constrained_targets else None),
+        constrained_target_cache=(output/'target_cache_yaw_v5/val' if constrained_targets and not uav_v3 else None),
     )
     canonical_sample_policy = {
         "semantic_version": CANONICAL_SAMPLE_POLICY_SEMANTICS,
@@ -1828,7 +1893,7 @@ def train_stage1(args, device):
     )
     print("mask leakage diagnostics:", leakage_metrics)
     print("mask generation diagnostics:", mask_generation_metrics)
-    if leakage_metrics["near_far_gap"] > 0.10:
+    if not uav_v3 and leakage_metrics["near_far_gap"] > 0.10:
         print(
             "Info: informed ellipse 会有意提高示范邻域可见率；"
             "near_far_gap 作为该训练先验的强度记录，不解释为独立 mask。"
@@ -1848,7 +1913,7 @@ def train_stage1(args, device):
         batch_size=args.batchSize,
         shuffle=True,
         num_workers=args.num_workers,
-        collate_fn=collate_admitted_targets if constrained_targets else None,
+        collate_fn=collate_admitted_targets if constrained_targets or uav_v3 else None,
         pin_memory=torch.cuda.is_available(),
         **loader_worker_options,
     )
@@ -1857,7 +1922,7 @@ def train_stage1(args, device):
         batch_size=args.batchSize,
         shuffle=False,
         num_workers=args.num_workers,
-        collate_fn=collate_admitted_targets if constrained_targets else None,
+        collate_fn=collate_admitted_targets if constrained_targets and not uav_v3 else None,
         pin_memory=torch.cuda.is_available(),
         **loader_worker_options,
     )
@@ -2011,6 +2076,7 @@ def train_stage1(args, device):
         train_admission = dict(attempted=0, used=0, rejected=0, reasons=Counter())
         train_examples = 0
         train_gradient_norm = 0.0
+        representation_batch = None
         for batch in tqdm(train_loader, desc=f"Stage 1 train {epoch}"):
             if (
                 args.stage1_max_updates is not None
@@ -2024,6 +2090,8 @@ def train_stage1(args, device):
                 train_admission['reasons'].update(admission['reasons'])
                 if admission['used'] == 0:
                     continue
+            if uav_v3 and representation_batch is None:
+                representation_batch = batch
             optimizer.zero_grad(set_to_none=True)
             loss, terms = prior_transport_loss(
                 model,
@@ -2099,11 +2167,16 @@ def train_stage1(args, device):
         val_curvature_skipped = 0
         val_admission = dict(attempted=0, used=0, rejected=0, reasons=Counter())
         val_examples = 0
-        representation_batch = None
         val_generator = torch.Generator(device=device).manual_seed(
-            args.seed + epoch
+            args.seed + (0 if uav_v3 else epoch)
         )
         for batch in tqdm(val_loader, desc=f"Stage 1 val {epoch}"):
+            if uav_v3:
+                failures, count = _stage1_uav_v3_validation(model, batch, device, val_generator)
+                val_total += failures
+                val_examples += count
+                val_batches += 1
+                continue
             admission = batch.get('_target_admission')
             if admission is not None:
                 for key in ('attempted', 'used', 'rejected'):
@@ -2152,8 +2225,10 @@ def train_stage1(args, device):
             raise ValueError('No admitted Stage-1 training or validation samples; no checkpoint selected')
         train_mean = train_total / train_examples
         val_mean = val_total / val_examples
+        if uav_v3:
+            val_admission.update(attempted=val_examples, used=val_examples)
         target_admission = dict(train=train_admission, validation=val_admission)
-        if constrained_targets:
+        if constrained_targets or uav_v3:
             print('stage1 target admission:', json.dumps(target_admission), flush=True)
         train_components = {
             key: (
@@ -2269,6 +2344,8 @@ def train_stage1(args, device):
             "input_mask_semantics": MASK_INPUT_SEMANTICS,
             "mask_generation_semantics": _mask_generation_semantics(args.mask_source),
             "mask_source": args.mask_source,
+            **_pcseg_mask_metadata(args),
+            **({"stage1_validation_objective": "endpoint_only_proposal_mask_failure_rate"} if uav_v3 else {}),
             "demo_target_semantics": demo_target_semantics,
             "data_protocol": data_protocol,
             "training_data_contract": training_data_contract,
@@ -2293,7 +2370,7 @@ def train_stage1(args, device):
             "canonical_resolution": float(CANONICAL_MAP_CONFIG.resolution),
             "mask_composition_semantics": CANONICAL_MASK_COMPOSITION_SEMANTICS,
             "stability_query_frame": "physical_after_decanonicalization",
-            "uav_survey_semantics": "independent_canonical_survey_with_demo_corridor_v1",
+            "uav_survey_semantics": _uav_survey_semantics(args.mask_source),
             "stage1_environment_split": environment_split,
             "stage1_objective_config": objective_config,
             "canonical_sample_policy": canonical_sample_policy,
@@ -2371,7 +2448,8 @@ def train_stage1(args, device):
                 "canonical_sample_policy": canonical_sample_policy,
                 "mask_composition_semantics": CANONICAL_MASK_COMPOSITION_SEMANTICS,
                 "stability_query_frame": "physical_after_decanonicalization",
-                "uav_survey_semantics": "independent_canonical_survey_with_demo_corridor_v1",
+                "uav_survey_semantics": _uav_survey_semantics(args.mask_source),
+                **_pcseg_mask_metadata(args),
                 "demo_target_semantics": demo_target_semantics,
                 "data_protocol": data_protocol,
                 "training_data_contract": training_data_contract,
@@ -2863,18 +2941,19 @@ def collect_privileged_distillation_round(
                 )
             )
         )
-        demo_mask_valids.append(bool(context["demo_mask_valid"]))
-        demo_state = path_coordinates_from_batch(
-            context, device
-        ).unsqueeze(0)
-        demo_geometry = model.trajectory_representation.evaluate(
-            demo_state,
-            context["start_pose"].to(device).unsqueeze(0),
-            context["goal_pose"].to(device).unsqueeze(0),
-        )
-        demo_max_curvatures.append(
-            float(demo_geometry["curvature"].amax())
-        )
+        if "demo_mask_valid" in context:
+            demo_mask_valids.append(bool(context["demo_mask_valid"]))
+            demo_state = path_coordinates_from_batch(
+                context, device
+            ).unsqueeze(0)
+            demo_geometry = model.trajectory_representation.evaluate(
+                demo_state,
+                context["start_pose"].to(device).unsqueeze(0),
+                context["goal_pose"].to(device).unsqueeze(0),
+            )
+            demo_max_curvatures.append(
+                float(demo_geometry["curvature"].amax())
+            )
         count = config.particles_per_context
         if not mask_start_goal_connected(
             context["mask"],
@@ -3472,6 +3551,7 @@ def train_stage2_privileged_distillation(args, device):
         _require_privileged_cost_semantics(checkpoint)
         _require_stage2_prior_physical_config(checkpoint, args)
         _require_stage2_mask_generation_semantics(checkpoint, args.mask_source)
+        _require_pcseg_mask_configuration(checkpoint, args, stage2=True)
         _require_stage2_context_semantics(checkpoint)
         if checkpoint.get("stage") not in {
             "stage2_privileged_constraint_distillation",
@@ -3499,7 +3579,10 @@ def train_stage2_privileged_distillation(args, device):
         _require_current_mask_semantics(checkpoint)
         _require_canonicalization_semantics(checkpoint)
         _require_demo_target_semantics(checkpoint)
-        _require_mask_configuration(checkpoint, args)
+        if args.mask_source == "uav_v3":
+            _require_stage2_prior_physical_config(checkpoint, args)
+        else:
+            _require_mask_configuration(checkpoint, args)
         buffer = PathCorrectionReplayBuffer(
             config.buffer_size,
             recent_rounds=config.buffer_recent_rounds,
@@ -3530,6 +3613,7 @@ def train_stage2_privileged_distillation(args, device):
         p_mask=args.p_mask,
         mask_mode="stage2_independent",
         mask_source=args.mask_source,
+        enable_extra_obstacles=getattr(args, "enable_extra_obstacles", None),
         vehicle_radius_meters=args.vehicle_radius_meters,
     )
     available_contexts = len(train_set)
@@ -3661,9 +3745,10 @@ def train_stage2_privileged_distillation(args, device):
             canonical_resolution=float(CANONICAL_MAP_CONFIG.resolution),
             mask_composition_semantics=CANONICAL_MASK_COMPOSITION_SEMANTICS,
             stability_query_frame="physical_after_decanonicalization",
-            uav_survey_semantics="independent_canonical_survey_with_demo_corridor_v1",
+            uav_survey_semantics=_uav_survey_semantics(args.mask_source),
             mask_generation_semantics=_mask_generation_semantics(args.mask_source, stage2=True),
             mask_source=args.mask_source,
+            **_pcseg_mask_metadata(args, stage2=True),
             stage2_context_semantics=STAGE2_CONTEXT_SEMANTICS,
             endpoint_mask_corridor_meters=(
                 SAFETY_COST_CONFIG.endpoint_mask_corridor_meters
@@ -4100,6 +4185,20 @@ def _direct_cost_mgda_update(
             }
         )
     return details
+
+
+def _admit_stage2_mask_batch(batch):
+    """Skip training contexts disconnected even with the complete UAV survey."""
+    admitted = batch.get("config_space_connected")
+    if admitted is None or bool(admitted.all()):
+        return batch
+    if not bool(admitted.any()):
+        return None
+    return {
+        key: (value[admitted] if isinstance(value, torch.Tensor) else
+              [item for item, keep in zip(value, admitted) if keep])
+        for key, value in batch.items()
+    }
 
 
 class DirectCostEpochDataset(Dataset):
@@ -4603,7 +4702,7 @@ def _save_direct_cost_checkpoint(
         canonical_resolution=float(CANONICAL_MAP_CONFIG.resolution),
         mask_composition_semantics=CANONICAL_MASK_COMPOSITION_SEMANTICS,
         stability_query_frame="physical_after_decanonicalization",
-        uav_survey_semantics="independent_canonical_survey_with_demo_corridor_v1",
+        uav_survey_semantics=_uav_survey_semantics(args.mask_source),
         stage2_environment_split=environment_split,
         stage2_validation_data=str(
             Path(
@@ -4629,6 +4728,7 @@ def _save_direct_cost_checkpoint(
         ),
         mask_generation_semantics=_mask_generation_semantics(args.mask_source, stage2=True),
         mask_source=args.mask_source,
+        **_pcseg_mask_metadata(args, stage2=True),
         mask_distribution=_mask_distribution(args.mask_source, stage2=True),
         mask_seed=args.mask_seed,
         p_mask=args.stage2_p_mask,
@@ -4689,6 +4789,7 @@ def train_stage2(args, device):
         ):
             raise ValueError("Stage 2 direct-cost context semantics mismatch")
         _require_stage2_mask_generation_semantics(checkpoint, args.mask_source)
+        _require_pcseg_mask_configuration(checkpoint, args, stage2=True)
         _require_direct_cost_resume_protocol(checkpoint, args)
         start_epoch = int(checkpoint.get("stage2_epoch", -1)) + 1
         global_update = int(checkpoint.get("stage2_global_update", 0))
@@ -4736,6 +4837,7 @@ def train_stage2(args, device):
         p_mask=args.stage2_p_mask,
         mask_mode="stage2_independent",
         mask_source=args.mask_source,
+        enable_extra_obstacles=getattr(args, "enable_extra_obstacles", None),
         vehicle_radius_meters=args.vehicle_radius_meters,
         environment_names=environment_split["train"],
         dynamic_mask_noise=False,
@@ -4752,6 +4854,7 @@ def train_stage2(args, device):
         p_mask=args.stage2_p_mask,
         mask_mode="stage2_independent",
         mask_source=args.mask_source,
+        enable_extra_obstacles=getattr(args, "enable_extra_obstacles", None),
         vehicle_radius_meters=args.vehicle_radius_meters,
         environment_names=environment_split["validation"],
         dynamic_mask_noise=False,
@@ -4950,6 +5053,9 @@ def train_stage2(args, device):
             miniters=log_every_updates,
         )
         for batch in progress:
+            batch = _admit_stage2_mask_batch(batch)
+            if batch is None:
+                continue
             if (
                 args.stage2_max_updates is not None
                 and global_update >= int(args.stage2_max_updates)
