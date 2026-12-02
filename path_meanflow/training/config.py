@@ -76,6 +76,9 @@ def load_training_config(path, stage, overrides=None):
         raise ValueError(f"{path} does not describe {stage}")
     dataset_reference = values.pop("dataset_config")
     dataset = read_yaml(path.parent / dataset_reference)
+    # These entries document the final holdout and are outside the training recipe.
+    dataset.pop("heldout_test_root", None)
+    dataset.pop("heldout_test_split", None)
     dataset["root"] = Path(dataset["root"])
     if (dataset.pop("domain") != "forest" or dataset["train_split"] != "train"
             or dataset["validation_split"] != "val"):

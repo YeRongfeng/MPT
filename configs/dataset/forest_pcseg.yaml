@@ -4,3 +4,7 @@ domain: forest
 root: data/datasets/forest_20m_pcseg
 train_split: train
 validation_split: val
+
+# 独立封存集。仅限阶段 3 最终冻结评测，禁止训练、调参和选模。
+heldout_test_root: data/datasets/forest_20m_pcseg_test
+heldout_test_split: test
