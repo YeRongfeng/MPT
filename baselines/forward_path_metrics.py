@@ -4,8 +4,8 @@ import numpy as np
 import torch
 
 from baselines.common import wrap_angle
-from grad_optimizer import trajectory_validity_metrics
-from map_config import MAP_CONFIG
+from path_meanflow.physics.auditor import trajectory_validity_metrics
+from path_meanflow.config import MAP_CONFIG
 
 
 def audit_native_samples(xy, first, second, body_yaw, arc_length, start, goal,

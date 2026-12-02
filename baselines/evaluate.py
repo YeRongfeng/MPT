@@ -9,7 +9,8 @@ from typing import Any, Dict, List, Optional, Sequence
 
 import torch
 
-from map_config import discover_environments
+from path_meanflow.config import discover_environments
+from path_meanflow.perception.uav_survey import SURVEY_SEMANTICS
 from baselines.common import (
     evaluate_xy_path,
     infeasible_result,
@@ -74,6 +75,7 @@ def _evaluation_payload(
         "dataFolder": str(args.dataFolder),
         "split": args.split,
         "mask_mode": args.mask_mode,
+        "observation_semantics": SURVEY_SEMANTICS,
         "p_mask": args.p_mask,
         "mask_seed": args.mask_seed,
         "planner_checkpoint": args.checkpoint,
@@ -106,6 +108,7 @@ def _resume_records(path: Path, expected: Dict[str, Any]) -> List[Dict[str, Any]
         "dataFolder",
         "split",
         "mask_mode",
+        "observation_semantics",
         "p_mask",
         "mask_seed",
         "planner_checkpoint",
@@ -352,7 +355,7 @@ def main() -> None:
         required=True,
     )
     parser.add_argument("--checkpoint", default=None)
-    parser.add_argument("--dataFolder", default="data/dataset1")
+    parser.add_argument("--dataFolder", default="data/datasets/forest_20m_pcseg")
     parser.add_argument("--split", default="val")
     parser.add_argument("--environments", type=int, default=2)
     parser.add_argument("--paths-per-env", type=int, default=4)

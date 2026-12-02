@@ -8,9 +8,9 @@ import time
 import numpy as np
 import torch
 
-from deployment.inference import PathMeanFlowPlanner
+from path_meanflow.inference.planner import PathMeanFlowPlanner
 from deployment.maps import TerrainMap
-from map_config import SAFETY_COST_CONFIG
+from path_meanflow.config import SAFETY_COST_CONFIG
 
 
 def main():

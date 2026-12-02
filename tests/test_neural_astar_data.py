@@ -19,6 +19,7 @@ from baselines.neural_astar import (
 )
 from baselines.evaluate import _checkpoint_environment_names
 from baselines.common import load_environment
+from path_meanflow.physics.stability_map import STABILITY_MAP_SEMANTIC_VERSION
 from baselines.train_neural_astar import (
     _dilate_optimal_trajectory,
     balanced_environment_subset,
@@ -261,7 +262,7 @@ def test_load_environment_prefers_baseline_stability_cache():
         expected = np.full((100, 100, 36), 0.75, dtype=np.float32)
         np.savez_compressed(
             cache_root / "desert_env000001.npz",
-            cost_map=expected,
+            cost_map=expected, semantic_version=STABILITY_MAP_SEMANTIC_VERSION,
         )
 
         loaded = load_environment(env_dir, stability_map_root=cache_root)

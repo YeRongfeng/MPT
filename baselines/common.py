@@ -17,20 +17,17 @@ if hasattr(np, "core"):
     sys.modules.setdefault("numpy._core._multiarray_umath", np.core._multiarray_umath)
     sys.modules.setdefault("numpy._core.multiarray", np.core.multiarray)
 
-from dataLoader_dit import (  # noqa: E402
-    erode_mask_for_vehicle,
-    normalize_mask,
-    STABILITY_MAP_SEMANTIC_VERSION,
-)
-from grad_optimizer import trajectory_validity_metrics  # noqa: E402
-from map_config import (  # noqa: E402
+from path_meanflow.perception.raster_inputs import erode_mask_for_vehicle, normalize_mask
+from path_meanflow.physics.stability_map import STABILITY_MAP_SEMANTIC_VERSION
+from path_meanflow.physics.auditor import trajectory_validity_metrics
+from path_meanflow.config import (  # noqa: E402
     DENSE_TRAJECTORY_POINTS,
     MAP_CONFIG,
     MAP_RESOLUTION,
     SAFETY_COST_CONFIG,
     STABILITY_MAP_FILENAME,
 )
-from uav_mask import generate_uav_observation_mask  # noqa: E402
+from path_meanflow.perception.uav_survey import generate_survey_mask  # noqa: E402
 
 
 def wrap_angle(yaw: np.ndarray) -> np.ndarray:
@@ -153,6 +150,7 @@ def load_environment(
             else None
         ),
         "cost_map": cost_map,
+        "obstacle_mask": env.get("obstacle_mask"),
         "bounds": tuple(env.get("bounds", MAP_CONFIG.bounds)),
         "resolution": float(env.get("resolution", MAP_RESOLUTION)),
     }
@@ -173,6 +171,7 @@ def build_task_mask(
     mask_seed: int,
     p_mask: float,
     map_mask: Optional[np.ndarray] = None,
+    obstacle_mask: Optional[np.ndarray] = None,
     bounds: Tuple[float, float, float, float] = MAP_CONFIG.bounds,
     resolution: float = MAP_RESOLUTION,
 ) -> Tuple[np.ndarray, Dict[str, Any]]:
@@ -182,19 +181,23 @@ def build_task_mask(
         else normalize_mask(map_mask, elevation.shape, source="map mask")
     )
     if mask_mode == "full":
+        if obstacle_mask is not None:
+            source_mask = source_mask * (np.asarray(obstacle_mask) <= .5)
         mask = erode_mask_for_vehicle(
             source_mask,
             vehicle_radius_meters=SAFETY_COST_CONFIG.vehicle_radius_meters,
             resolution=resolution,
         )
         return mask, {"accepted_type": "full_map", "masked_fraction": 0.0}
-    uav_mask, metadata = generate_uav_observation_mask(
+    uav_mask, metadata = generate_survey_mask(
         elevation.shape,
         expert_xy,
         int(mask_seed) + int(path_id) * 1_000_003,
         bounds=bounds,
         resolution=resolution,
         p_mask=float(p_mask),
+        elevation=elevation, start_pose=expert_xy[0], goal_pose=expert_xy[-1],
+        base_obstacle_mask=obstacle_mask,
         vehicle_radius_m=SAFETY_COST_CONFIG.vehicle_radius_meters,
         require_trajectory_clear=(mask_mode != "stage2_independent"),
         return_metadata=True,
@@ -205,7 +208,7 @@ def build_task_mask(
         resolution=resolution,
     )
     metadata = dict(metadata)
-    metadata["source"] = "uav"
+    metadata["source"] = "uav_survey"
     metadata["source_mask_fraction"] = float(source_mask.mean())
     metadata["final_mask_fraction"] = float(mask.mean())
     return mask, metadata
@@ -229,12 +232,13 @@ def make_task(
     expert = load_expert_path(env_dir, path_id)
     mask, metadata = build_task_mask(
         env["elevation"],
-        expert[:, :2],
+        expert,
         mask_mode=mask_mode,
         path_id=path_id,
         mask_seed=mask_seed,
         p_mask=p_mask,
         map_mask=env["map_mask"],
+        obstacle_mask=env["obstacle_mask"],
         bounds=env["bounds"],
         resolution=env["resolution"],
     )

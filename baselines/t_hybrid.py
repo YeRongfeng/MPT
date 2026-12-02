@@ -20,7 +20,7 @@ from typing import Any, Dict, Optional, Tuple
 import numpy as np
 
 from baselines.common import grid_to_world
-from map_config import MAP_CONFIG, MAP_RESOLUTION, SAFETY_COST_CONFIG
+from path_meanflow.config import MAP_CONFIG, MAP_RESOLUTION, SAFETY_COST_CONFIG
 
 REPO = Path(__file__).resolve().parents[1]
 CATKIN_WS = REPO / "baselines" / "t_hybrid_ws"

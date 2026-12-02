@@ -11,14 +11,13 @@ from typing import Any, Dict
 import numpy as np
 
 from baselines.common import PlanningTask, occupancy_from_mask
-from dataLoader_dit import (
-    compute_world_map_yaw_bins, erode_mask_for_vehicle, generate_sdf_from_yaw_stability,
-)
-from map_config import MAP_CONFIG, MAP_RESOLUTION, SAFETY_COST_CONFIG
+from path_meanflow.perception.raster_inputs import erode_mask_for_vehicle
+from path_meanflow.physics.stability_map import compute_world_map_yaw_bins, generate_sdf_from_yaw_stability
+from path_meanflow.config import MAP_CONFIG, MAP_RESOLUTION, SAFETY_COST_CONFIG
 
 
 DEFAULT_STAGE2_CHECKPOINT = Path(
-    "data/path_meanflow_uav_canonical_mgda_sgd/stage2_best.pth"
+    "data/releases/forest_stage2_main.pth"
 )
 
 

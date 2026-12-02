@@ -31,9 +31,9 @@ from baselines.neural_astar import (
     prepare_official_runtime,
 )
 from baselines.neural_astar_data import moore_labels
-from dataLoader_dit import erode_mask_for_vehicle, normalize_mask
-from map_config import MAP_CONFIG, MAP_RESOLUTION, SAFETY_COST_CONFIG
-from uav_mask import generate_uav_observation_mask
+from path_meanflow.perception.raster_inputs import erode_mask_for_vehicle, normalize_mask
+from path_meanflow.config import MAP_CONFIG, MAP_RESOLUTION, SAFETY_COST_CONFIG
+from path_meanflow.perception.uav_survey import generate_survey_mask
 
 
 DEFAULT_DATASET_ROOT = Path("data/stage1_combined")
@@ -228,9 +228,9 @@ class MPTNeuralAstarDataset(Dataset):
             if "mask" in path_payload
             else np.asarray(env["mask"], dtype=np.float32)
         )
-        uav_mask = generate_uav_observation_mask(
+        uav_mask = generate_survey_mask(
             shape,
-            trajectory[:, :2],
+            trajectory,
             self.base_mask_seed + self.epoch + int(item) * 1_000_003,
             bounds=bounds,
             resolution=float(env["resolution"]),

@@ -13,7 +13,7 @@ from simulation.run_teb100_20261103 import ROOT, RUN, METHODS, SEED, PYTHON, wri
 
 def candidates():
     from simulation.preliminary_batch import generate_manifest
-    from map_config import SAFETY_COST_CONFIG
+    from path_meanflow.config import SAFETY_COST_CONFIG
     manifest = generate_manifest(RUN/'frozen_grid.npz', count=200, seed=SEED,
         min_distance_m=4., max_distance_m=12., boundary_margin_m=1.)
     manifest['evidence_label'] = 'frozen_simulation_candidates_before_placement_or_planning'
@@ -83,7 +83,7 @@ def plan():
 
 def offline():
     from baselines.common import evaluate_xy_path, infeasible_result
-    from map_config import SAFETY_COST_CONFIG
+    from path_meanflow.config import SAFETY_COST_CONFIG
     from simulation.live_planning import build_live_task, live_stability_field, load_live_crop
     from simulation.offline_pass_rates import summarize_pass_rates
     torch.set_num_threads(1)

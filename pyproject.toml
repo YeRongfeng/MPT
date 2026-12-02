@@ -1,7 +1,11 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
 [project]
-name = "mpt"
+name = "path-meanflow"
 version = "0.1.0"
-description = "Add your description here"
+description = "Boundary-constrained Path MeanFlow for rough terrain"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
@@ -19,7 +23,6 @@ dependencies = [
     "chardet==4.0.0",
     "cryptography==2.1.4",
     "cycler==0.10.0",
-    "dataclasses==0.8",
     "decorator==4.4.2",
     "defusedxml==0.7.1",
     "einops>=0.6.0",
@@ -120,6 +123,7 @@ dependencies = [
     # "widgetsnbextension==3.5.1",
     "zipp==3.4.1",
     "torch>2.0.1,<2.2.1",
+    "pyyaml>=6",
     "torchaudio",
     "torchvision",
     # "ompl-thin==0.0.18",
@@ -157,3 +161,11 @@ explicit = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "--ignore=archive"
+
+[tool.setuptools.packages.find]
+include = ["path_meanflow*", "apps*", "deployment*"]
+namespaces = false
+
+[tool.setuptools.package-data]
+"apps.studio" = ["index.html", "start_server.sh"]
+"deployment" = ["README.md", "UAV_UGV_MAPPING.md", "requirements.txt", "ros/**/*", "ugv_verification_20261123.json"]

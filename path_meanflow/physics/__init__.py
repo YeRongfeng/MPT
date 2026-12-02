@@ -1,0 +1,1 @@
+"""Path MeanFlow physics."""

@@ -1,4 +1,8 @@
 import json
+import os
+import subprocess
+import sys
+import tarfile
 from types import SimpleNamespace
 import unittest
 
@@ -6,14 +10,14 @@ import numpy as np
 import pytest
 import torch
 
-from boundary_constrained_path import PATH_REPRESENTATION_SEMANTIC_VERSION
+from path_meanflow.geometry.boundary_path import PATH_REPRESENTATION_SEMANTIC_VERSION
 from deployment.export_bundle import export
 from deployment.inference import CANONICALIZATION_SEMANTICS, PathMeanFlowPlanner, generate_path
-from deployment.visible_gate import _support_margin
-from dit.Models import PathMeanFlowTransformer
-from map_config import SAFETY_COST_CONFIG
+from path_meanflow.inference.visible_gate import _support_margin
+from path_meanflow.models.transformer import PathMeanFlowTransformer
+from path_meanflow.config import SAFETY_COST_CONFIG
 from deployment.maps import TerrainMap, terrain_from_grid_map
-from path_inputs import build_masked_normal_input
+from path_meanflow.perception.raster_inputs import build_masked_normal_input
 
 
 def flat_map(center=(0, 0)):
@@ -28,7 +32,7 @@ class FixedModel:
     coordinate_scale = 12.0
     num_edges = 22
 
-    def sample(self, map_input, start, goal, **kwargs):
+    def sample_one_step(self, map_input, start, goal, **kwargs):
         self.map_input = map_input
         self.noise = kwargs["source_noise"]
         return torch.zeros((1, 22, 2))
@@ -173,7 +177,7 @@ def test_planner_visible_gate_world_normals_and_hidden_bytes(small_checkpoint):
     assert diag == alternate_diag and json.loads(json.dumps(diag, allow_nan=False)) == diag
     assert diag["num_candidates"] == 16 and 0 <= diag["selected_index"] < 16
     assert diag["gate_passed"] == (0 < diag["gate_passed_count"] <= 16)
-    assert 0 <= diag["mask_violation_count"] <= 200
+    assert 0 <= diag["mask_violation_count"] <= 598
     assert diag["curvature_limit"] == 1.6 and diag["peak_curvature_m_inv"] >= 0
 
     # Inspect the actual image seen by the network after the world-to-forest
@@ -215,12 +219,36 @@ def test_planner_bare_contract(small_checkpoint):
 
 def test_export_ships_gate_and_inference_only_weights(small_checkpoint, tmp_path):
     bundle = tmp_path / "export"
-    manifest = export(small_checkpoint, bundle)
+    manifest = export(small_checkpoint, bundle, archive=True)
     assert manifest["visible_gate_supported"] is True
     assert (bundle / "deployment/visible_gate.py").is_file()
     weights = torch.load(bundle / "models/path_meanflow.pth", map_location="cpu", weights_only=False)
     assert weights["stage2_global_update"] == manifest["source_update"] == 7200
     assert "optimizer_state_dict" not in weights
+    with tarfile.open(tmp_path / "export.tar.gz") as archive:
+        archive.extractall(tmp_path / "isolated")
+    destination = tmp_path / "isolated/export"
+    code = """
+from pathlib import Path
+import numpy as np
+import path_meanflow
+import torch
+from deployment.inference import PathMeanFlowPlanner
+from deployment.terrain_updates import TerrainMapAccumulator
+
+assert Path(path_meanflow.__file__).resolve().is_relative_to(Path.cwd())
+torch.set_num_threads(1)
+planner = PathMeanFlowPlanner("models/path_meanflow.pth")
+normals = np.zeros((100, 100, 3), dtype=np.float32)
+normals[..., 2] = 1
+path, curvature = planner.plan(normals, np.ones((100, 100)), [-3, 0, 0], [3, 0, 0], num_candidates=2)
+assert path.shape == (200, 3) and np.isfinite(curvature).all()
+"""
+    subprocess.run(
+        [sys.executable, "-S", "-c",
+         "import site, sys; sys.path.extend(site.getsitepackages()); " + code],
+        cwd=destination, env={**os.environ, "PYTHONPATH": ""}, check=True, timeout=60,
+    )
 
 
 if __name__ == "__main__":

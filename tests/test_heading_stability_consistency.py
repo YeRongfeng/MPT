@@ -10,8 +10,8 @@ import unittest
 import numpy as np
 import torch
 
-from dataLoader_dit import compute_map_yaw_bins,compute_world_map_yaw_bins
-from map_config import SAFETY_COST_CONFIG,STABILITY_MAP_FILENAME
+from path_meanflow.physics.stability_map import compute_map_yaw_bins,compute_world_map_yaw_bins
+from path_meanflow.config import SAFETY_COST_CONFIG,STABILITY_MAP_FILENAME
 
 GENERATOR=Path('/home/sdu/uneven_planner/src/uneven_planner/plan_manager/scripts/terrain_dataset_generator.py')
 CAP=Path('/home/sdu/yrf/src/teb_local_planner-noetic-devel')
@@ -69,8 +69,8 @@ class HeadingContractTest(unittest.TestCase):
 
     def test_new_cache_generation_does_not_overwrite_legacy_cache(self):
         import pickle
-        from tools.data.generate_stability_maps import parse_args,process_one_env
-        from dataLoader_dit import STABILITY_MAP_SEMANTIC_VERSION
+        from apps.data_tools.generate_stability_maps import parse_args,process_one_env
+        from path_meanflow.physics.stability_map import STABILITY_MAP_SEMANTIC_VERSION
         from unittest.mock import patch
         self.assertEqual(STABILITY_MAP_FILENAME,'stability_map_yaw_v5.npz')
         with patch('sys.argv',['generate_stability_maps.py']):
@@ -87,7 +87,7 @@ class HeadingContractTest(unittest.TestCase):
     def test_offline_loader_uses_only_the_declared_heading_cache(self):
         import pickle
         from baselines.common import load_environment
-        from dataLoader_dit import STABILITY_MAP_SEMANTIC_VERSION
+        from path_meanflow.physics.stability_map import STABILITY_MAP_SEMANTIC_VERSION
         with tempfile.TemporaryDirectory() as directory:
             env=Path(directory);tensor=np.zeros((100,100,4),np.float32);tensor[...,3]=1
             (env/'map.p').write_bytes(pickle.dumps(dict(tensor=tensor)))

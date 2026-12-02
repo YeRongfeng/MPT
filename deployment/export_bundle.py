@@ -12,19 +12,25 @@ import torch
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE_FILES = (
-    "path_inputs.py", "map_config.py", "bspline_utils.py", "boundary_constrained_path.py",
-    "dit/Models.py", "dit/DiTLayers.py", "dit/terrain_location.py",
-    "transformer/Layers.py", "transformer/SubLayers.py",
-    "geometry/__init__.py", "geometry/canonicalization.py",
+    "path_meanflow/__init__.py", "path_meanflow/config.py",
+    "path_meanflow/geometry/__init__.py", "path_meanflow/geometry/bspline.py",
+    "path_meanflow/geometry/boundary_path.py", "path_meanflow/geometry/demo_fit.py",
+    "path_meanflow/geometry/canonical.py",
+    "path_meanflow/perception/__init__.py", "path_meanflow/perception/raster_inputs.py",
+    "path_meanflow/models/__init__.py", "path_meanflow/models/transformer.py",
+    "path_meanflow/models/layers.py", "path_meanflow/models/terrain_encoder.py",
+    "path_meanflow/training/__init__.py", "path_meanflow/training/checkpoints.py",
+    "path_meanflow/inference/__init__.py", "path_meanflow/inference/planner.py",
+    "path_meanflow/inference/visible_gate.py",
     "deployment/__init__.py", "deployment/inference.py", "deployment/maps.py", "deployment/visible_gate.py",
     "deployment/predict.py", "deployment/ros_node.py", "deployment/requirements.txt",
     "deployment/terrain_updates.py", "deployment/terrain_receiver.py",
 )
 CHECKPOINT_FIELDS = (
-    "model_state_dict", "model_args", "representation_semantic_version", "data_protocol",
+    "model_state_dict", "model_args", "representation_semantic_version", "domain",
     "canonicalization_semantics", "configuration_mask", "mask_noise_std", "safety_cost_config",
     "stage", "stage2_global_update", "demo_target_semantics", "input_mask_semantics", "mask_generation_semantics",
-    "mask_source", "mask_distribution",
+    "observation", "extra_obstacles", "mask_distribution",
 )
 
 
@@ -35,11 +41,10 @@ def export(checkpoint, output, *, archive=False):
     archive_path = output.parent / (output.name + ".tar.gz")
     if archive and archive_path.exists():
         raise FileExistsError(f"Bundle archive already exists: {archive_path}")
-    weights = torch.load(checkpoint, map_location="cpu", weights_only=False)
-    from deployment.inference import CANONICALIZATION_SEMANTICS, load_inference_model
+    from path_meanflow.training.checkpoints import CANONICALIZATION_SEMANTICS, load_checkpoint, model_from_checkpoint
 
-    # Fail before creating the output if the checkpoint is not supported.
-    model, _ = load_inference_model(checkpoint, torch.device("cpu"))
+    weights = load_checkpoint(checkpoint)
+    model = model_from_checkpoint(weights, "cpu")
     selected = {key: weights[key] for key in CHECKPOINT_FIELDS if key in weights}
     manifest = {
         "source_checkpoint": str(checkpoint),
@@ -47,7 +52,7 @@ def export(checkpoint, output, *, archive=False):
         "source_update": weights.get("stage2_global_update"),
         "model_args": weights.get("model_args"),
         "canonicalization_semantics": weights.get("canonicalization_semantics"),
-        "mask_source": weights.get("mask_source"),
+        "observation": weights.get("observation"),
         "mask_generation_semantics": weights.get("mask_generation_semantics"),
         "mask_distribution": weights.get("mask_distribution"),
         "input": {"physical_map_m": 20, "physical_grid": [100, 100], "canonical_grid": [120, 120],

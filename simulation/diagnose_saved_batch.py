@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from dataLoader_dit import compute_map_yaw_bins
+from path_meanflow.physics.stability_map import compute_map_yaw_bins
 from simulation.live_planning import load_live_crop
 
 

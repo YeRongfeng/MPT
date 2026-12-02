@@ -10,8 +10,8 @@ import numpy as np
 import torch
 
 from baselines.common import evaluate_xy_path
-from dataLoader_dit import compute_world_map_yaw_bins
-from map_config import MAP_CONFIG
+from path_meanflow.physics.stability_map import compute_world_map_yaw_bins
+from path_meanflow.config import MAP_CONFIG
 from simulation.live_planning import live_stability_field, load_live_crop
 
 

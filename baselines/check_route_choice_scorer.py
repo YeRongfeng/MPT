@@ -10,9 +10,9 @@ import torch
 
 from baselines.common import evaluate_xy_path
 from baselines.forward_path_metrics import audit_native_samples
-from dataLoader_dit import compute_world_map_yaw_bins, generate_sdf_from_yaw_stability
-from map_config import MAP_CONFIG, SAFETY_COST_CONFIG
-from path_inputs import erode_mask_for_vehicle
+from path_meanflow.physics.stability_map import compute_world_map_yaw_bins, generate_sdf_from_yaw_stability
+from path_meanflow.config import MAP_CONFIG, SAFETY_COST_CONFIG
+from path_meanflow.perception.raster_inputs import erode_mask_for_vehicle
 
 
 def line(step, heading=0., length=2., y=0.):

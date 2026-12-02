@@ -9,10 +9,10 @@ import torch
 from scipy.interpolate import BSpline
 from scipy.ndimage import binary_erosion
 
-from boundary_constrained_path import FirstOrderBoundaryConstrainedBSpline
-from bspline_utils import create_bspline_basis_matrix
-from geometry.canonicalization import canonicalize_pose, decanonicalize_trajectory
-from map_config import CANONICAL_MAP_CONFIG, MAP_CONFIG
+from path_meanflow.geometry.boundary_path import FirstOrderBoundaryConstrainedBSpline
+from path_meanflow.geometry.bspline import create_bspline_basis_matrix
+from path_meanflow.geometry.canonical import canonicalize_pose, decanonicalize_trajectory
+from path_meanflow.config import CANONICAL_MAP_CONFIG, MAP_CONFIG
 
 
 ROOT = Path(__file__).resolve().parents[1]

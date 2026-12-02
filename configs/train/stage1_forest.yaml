@@ -1,0 +1,32 @@
+# 一阶段训练从可行 B 样条示范学习单步路径生成。
+stage: stage1
+dataset_config: ../dataset/forest_pcseg.yaml
+domain: forest
+observation: uav_survey
+extra_obstacles: safe_off_route       # 模拟障碍必须避开专家路径
+validation_extra_obstacles: corridor_dynamic  # 验证只用端点生成观测
+output: runs/forest_stage1
+device: cuda
+epochs: 20
+batch_size: 8
+num_workers: 4
+learning_rate: 0.0001
+seed: 20260821
+mask_seed: 20260821
+p_mask: 0.5                          # 启用航线采样的概率
+model:
+  n_layers: 6
+  n_heads: 8
+  d_model: 512
+  d_inner: 1024
+  dropout: 0.1
+  coordinate_scale: 12.0
+  map_channels: 4
+  map_norm: group
+  location_conditioning: true
+  location_raw_map: true
+objective:
+  endpoint_loss_weight: 0.0
+  location_weight: 0.1
+  endpoint_curvature_weight: 0.05
+  endpoint_curvature_tail_ratio: 0.01

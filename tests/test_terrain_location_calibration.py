@@ -4,7 +4,7 @@ import numpy as np
 import torch
 from scipy.interpolate import BSpline
 
-from dit.terrain_location import CalibratedLocationHead, TerrainLocationHead
+from path_meanflow.models.terrain_encoder import CalibratedLocationHead, TerrainLocationHead
 
 
 class TestTerrainLocationCalibration(unittest.TestCase):

@@ -8,23 +8,21 @@ from typing import Any, Dict, Optional
 import numpy as np
 import torch
 
-from dataLoader_dit import MASK_NOISE_SEED_OFFSET, build_masked_normal_input
-from geometry.canonicalization import (
+from path_meanflow.perception.raster_inputs import MASK_NOISE_SEED_OFFSET, build_masked_normal_input
+from path_meanflow.geometry.canonical import (
     canonicalize_map,
     canonicalize_pose,
     decanonicalize_trajectory,
 )
-from map_config import (
+from path_meanflow.config import (
     CANONICAL_MAP_CONFIG,
-    DENSE_TRAJECTORY_POINTS,
     MAP_CONFIG,
 )
-from posterior_pipeline import load_model
-from path_inputs import forest_checkpoint_normals
+from path_meanflow.inference.planner import CANONICALIZATION_SEMANTICS, load_inference_model
+from path_meanflow.perception.raster_inputs import forest_checkpoint_normals
 
 
 _MODEL_CACHE: Dict[str, Any] = {}
-_CANONICALIZATION_SEMANTICS = "task_midpoint_frame_padded_raster_v3"
 
 
 def load_path_meanflow(checkpoint: str, device: Optional[str] = None):
@@ -33,8 +31,7 @@ def load_path_meanflow(checkpoint: str, device: Optional[str] = None):
         device = "cuda" if torch.cuda.is_available() else "cpu"
     key = f"{checkpoint}::{device}"
     if key not in _MODEL_CACHE:
-        model, _, ckpt = load_model(checkpoint, torch.device(device))
-        model.eval()
+        model, ckpt = load_inference_model(checkpoint, torch.device(device))
         _MODEL_CACHE[key] = (model, ckpt, torch.device(device))
     return _MODEL_CACHE[key]
 
@@ -49,7 +46,7 @@ def plan_path_meanflow(
     model, ckpt, torch_device = load_path_meanflow(checkpoint, device)
     normals = np.asarray(task.normals, dtype=np.float32)
     measured_world_normals = getattr(task, "measured_world_normals", None)
-    if measured_world_normals is not None and ckpt.get("data_protocol", "legacy") == "legacy":
+    if measured_world_normals is not None:
         normals = forest_checkpoint_normals(measured_world_normals)
     mask = np.asarray(task.mask, dtype=np.float32)
     physical_start = torch.as_tensor(
@@ -59,7 +56,7 @@ def plan_path_meanflow(
         task.goal, dtype=torch.float32, device=torch_device
     )
     uses_canonical_frame = (
-        ckpt.get("canonicalization_semantics") == _CANONICALIZATION_SEMANTICS
+        ckpt.get("canonicalization_semantics") == CANONICALIZATION_SEMANTICS
     )
     if uses_canonical_frame:
         canonical_normals = canonicalize_map(
@@ -122,17 +119,8 @@ def plan_path_meanflow(
         device=torch_device,
     )
     with torch.no_grad():
-        state = model.sample(
-            map_input,
-            _pose4(start),
-            _pose4(goal),
-            num_samples=1,
-            num_steps=1,
-            solver="pmf_onestep",
-            reconstruct_trajectory=False,
-            num_traj_points=DENSE_TRAJECTORY_POINTS,
-            source_noise=noise,
-            return_residual=True,
+        state = model.sample_one_step(
+            map_input, _pose4(start), _pose4(goal), source_noise=noise, return_state=True,
         )
         geometry = model.evaluate_trajectory_state(
             state, _pose4(start), _pose4(goal)

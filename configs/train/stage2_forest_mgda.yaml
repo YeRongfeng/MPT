@@ -1,0 +1,25 @@
+# 二阶段在实际部署的单步生成点使用三项物理梯度。
+stage: stage2
+dataset_config: ../dataset/forest_pcseg.yaml
+domain: forest
+observation: uav_survey
+extra_obstacles: corridor_dynamic    # 保护起终姿态及缓坡通道
+prior_checkpoint: data/releases/forest_stage1_prior.pth
+output: runs/forest_stage2
+device: cuda
+epochs: 5
+max_updates: 10000
+batch_size: 4
+sources_per_context: 4
+learning_rate: 0.001
+mgda_normalize: true
+grad_clip_norm: 1.0
+curvature_limit: 1.6                  # 单位为 m⁻¹
+seed: 20260821
+mask_seed: 20260821
+p_mask: 1.0
+# 固定每个验证环境的一个任务，并与一阶段先验逐源配对。
+validation_contexts: 100
+validation_sources: 16
+eval_every_updates: 100
+max_regression_rate: 0.05

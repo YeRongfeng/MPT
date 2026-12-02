@@ -16,7 +16,7 @@ from typing import Any, Dict, Iterable, List, Sequence
 
 import numpy as np
 
-from map_config import MAP_CONFIG, MAP_RESOLUTION, SAFETY_COST_CONFIG
+from path_meanflow.config import MAP_CONFIG, MAP_RESOLUTION, SAFETY_COST_CONFIG
 from simulation.live_planning import (
     DEFAULT_STAGE2_CHECKPOINT,
     _serializable_result,

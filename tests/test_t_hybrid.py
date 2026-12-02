@@ -20,7 +20,7 @@ from baselines.t_hybrid import (
     _timeout_result,
     _voxel_id,
 )
-from map_config import MAP_CONFIG
+from path_meanflow.config import MAP_CONFIG
 
 
 class THybridAdapterTests(unittest.TestCase):

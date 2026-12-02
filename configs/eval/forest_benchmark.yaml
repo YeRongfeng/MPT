@@ -1,0 +1,17 @@
+# 开发验证基准。保留发布清单中的权重和对照关系。
+dataset_config: ../dataset/forest_pcseg.yaml
+domain: forest
+split: val
+observation: uav_survey
+extra_obstacles: corridor_dynamic
+checkpoint: data/releases/forest_stage2_main.pth
+baselines:
+  pcseg_survey: data/releases/baseline_pcseg_v3_u11700.pth
+  clean_training: data/releases/baseline_clean_s2_u7200.pth
+  historical_stage2: data/releases/baseline_hist_s2_50k.pth
+  stage1_prior: data/releases/forest_stage1_prior.pth
+num_candidates: 16
+source_seed: 20260831
+mask_seed: 20260821
+visible_gate_points: 598
+curvature_limit: 1.6

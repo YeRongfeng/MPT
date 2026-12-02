@@ -9,7 +9,7 @@ from typing import Optional
 import numpy as np
 
 from baselines.common import grid_to_world, load_environment
-from map_config import MAP_RESOLUTION
+from path_meanflow.config import MAP_RESOLUTION
 
 
 def elevation_to_xyz(

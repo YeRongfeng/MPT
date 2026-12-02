@@ -5,9 +5,9 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from map_config import SAFETY_COST_CONFIG
+from path_meanflow.config import SAFETY_COST_CONFIG
 
-from dataLoader_dit import (
+from path_meanflow.physics.stability_map import (
     STABILITY_MAP_FORMAT_VERSION,
     STABILITY_MAP_SEMANTIC_VERSION,
     compute_map_yaw_bins,
@@ -15,7 +15,7 @@ from dataLoader_dit import (
     stability_cache_is_compatible,
     stability_source_map_sha256,
 )
-from grad_optimizer import (
+from path_meanflow.physics.sampling import (
     _sample_cost_map_at_xy_yaw,
     endpoint_stability_feasibility,
 )
@@ -51,7 +51,6 @@ class StabilityMapContractTest(unittest.TestCase):
                 field,
                 voxel_size_xy=0.2,
                 yaw_weight=1.4,
-                use_scipy=True,
             )
             self.assertEqual(np.unique(esdf).size, 1)
             self.assertGreater(sign * float(esdf.flat[0]), 0.0)

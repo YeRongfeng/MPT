@@ -15,11 +15,11 @@ import numpy as np
 import torch
 
 from baselines.common import evaluate_xy_path, infeasible_result
-from dataLoader_dit import (STABILITY_MAP_SEMANTIC_VERSION, compute_map_yaw_bins,
+from path_meanflow.physics.stability_map import (STABILITY_MAP_SEMANTIC_VERSION, compute_map_yaw_bins,
                             compute_world_map_yaw_bins)
 from deployment.inference import generate_path, load_inference_model
-from map_config import SAFETY_COST_CONFIG
-from path_inputs import forest_checkpoint_normals
+from path_meanflow.config import SAFETY_COST_CONFIG
+from path_meanflow.perception.raster_inputs import forest_checkpoint_normals
 from simulation.live_planning import build_live_task, live_stability_field, load_live_crop
 from simulation.offline_pass_rates import summarize_pass_rates
 

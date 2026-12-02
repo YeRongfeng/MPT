@@ -1,0 +1,6 @@
+# 森林 20 米物理地图，含点云分割掩码和航向稳定性缓存。
+# 数据路径相对于运行命令的工作目录。仅使用开发训练和验证划分。
+domain: forest
+root: data/datasets/forest_20m_pcseg
+train_split: train
+validation_split: val

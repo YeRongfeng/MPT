@@ -83,8 +83,8 @@ GridMap 必须有 `elevation`、`normal_x`、`normal_y`、`normal_z`、`obstacle
 在 MPT 仓库根目录执行。checkpoint 显式指定，便于选择 Stage 1 或 Stage 2。
 
 ```bash
-python -m deployment.export_bundle \
-  --checkpoint data/path_meanflow_forest_yaw_v5_clean_s2_20261130/stage2_best.pth \
+python -m path_meanflow export-bundle \
+  --checkpoint data/releases/forest_stage2_main.pth \
   --output deployment/bundles/local_u7200_export --archive
 ```
 

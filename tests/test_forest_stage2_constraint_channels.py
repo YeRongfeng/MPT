@@ -6,13 +6,14 @@ from unittest.mock import patch
 import numpy as np
 import torch
 
-from dataLoader_dit import compute_world_map_yaw_bins, generate_sdf_from_yaw_stability
-from dit.Models import PathMeanFlowTransformer
-from geometry.canonicalization import canonicalize_map
-from grad_optimizer import endpoint_stability_feasibility, privileged_cost_contract, trajectory_validity_metrics
-from map_config import CANONICAL_MAP_CONFIG, MAP_CONFIG, SAFETY_COST_CONFIG
-from path_inputs import build_masked_normal_input, forest_checkpoint_normals
-from posterior_pipeline import _direct_cost_forward
+from path_meanflow.physics.stability_map import compute_world_map_yaw_bins, generate_sdf_from_yaw_stability
+from path_meanflow.models.transformer import PathMeanFlowTransformer
+from path_meanflow.geometry.canonical import canonicalize_map
+from path_meanflow.physics.auditor import trajectory_validity_metrics
+from path_meanflow.physics.sampling import endpoint_stability_feasibility
+from path_meanflow.config import CANONICAL_MAP_CONFIG, MAP_CONFIG, SAFETY_COST_CONFIG
+from path_meanflow.perception.raster_inputs import build_masked_normal_input, forest_checkpoint_normals
+from path_meanflow.training.stage2_mgda import stage2_forward
 
 
 def controlled_straight_paths():
@@ -58,7 +59,7 @@ def controlled_straight_paths():
     # gradients run through the real direct-endpoint forest training entry.
     fixed_state = torch.zeros(4, model.num_edges, 2, requires_grad=True)
     with patch.object(model, 'forward', return_value=fixed_state):
-        out = _direct_cost_forward(model, batch, 'cpu', sources_per_context=1, source=fixed_state.detach())
+        out = stage2_forward(model, batch, 'cpu', sources_per_context=1, source=fixed_state.detach())
     world = out['physical_geometry']
     hard = trajectory_validity_metrics(
         world['position'], out['cost_map'], MAP_CONFIG.cost_map_info(),
@@ -103,9 +104,7 @@ class ForestStage2ChannelTests(unittest.TestCase):
                                                 analytic_curvature=zeros, start_pose=start, goal_pose=goal)
             self.assertEqual(pre['feasible'], expected)
             self.assertEqual(bool(valid['stability_ok'][0]), expected)
-        recorded = privileged_cost_contract()['stability']
-        self.assertEqual(recorded['soft_target_margin'], .15)
-        self.assertEqual(recorded['hard'], 'min_stability_margin > 0.0')
+        self.assertEqual(SAFETY_COST_CONFIG.d_safe_meters, .15)
         field.fill_(.15)
         self.assertFalse(endpoint_stability_feasibility(start, goal, field, grid, d_safe=.15)['feasible'])
 

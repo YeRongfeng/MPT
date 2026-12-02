@@ -4,11 +4,11 @@ from contextlib import ExitStack
 import pytest
 import torch
 
-from dataLoader_dit import compute_map_yaw_bins
-from deployment.visible_gate import (_select, _support_margin, sample_batch_candidates,
+from path_meanflow.physics.stability_map import compute_map_yaw_bins
+from path_meanflow.inference.visible_gate import (_select, _support_margin, sample_batch_candidates,
                                      score_visible_candidates, select_with_visible_gate)
-from dit.Models import PathMeanFlowTransformer
-from map_config import CANONICAL_MAP_CONFIG as GRID, SAFETY_COST_CONFIG as SAFETY
+from path_meanflow.models.transformer import PathMeanFlowTransformer
+from path_meanflow.config import CANONICAL_MAP_CONFIG as GRID, SAFETY_COST_CONFIG as SAFETY
 
 
 def observation():
@@ -61,7 +61,7 @@ def test_segment_third_catches_a_corner_between_visible_waypoints():
         assert torch.equal(score[key], baseline[key])
 
 
-def test_yaw_v5_sign_and_metric_margin_in_rotated_frames():
+def test_heading_stability_sign_and_metric_margin_in_rotated_frames():
     gen = torch.Generator().manual_seed(48)
     n = torch.randn(256, 3, generator=gen)
     n[:, 2] = n[:, 2].sign() * (.25 + n[:, 2].abs())
@@ -135,7 +135,7 @@ def test_batched_forward_and_singleton_agree_with_stock_model(device):
         geo, audit = sample_batch_candidates(model, image, start, goal, noise)
     assert calls == [1, 1, 1, 1, 1, 16] and audit.shape == (16, 1001)
     s, g = start.expand(16,-1), goal.expand(16,-1)
-    reference = model.sample_pmf_onestep(image.expand(16,-1,-1,-1), s, g, source_noise=noise, return_residual=True)
+    reference = model.sample_one_step(image.expand(16,-1,-1,-1), s, g, source_noise=noise, return_state=True)
     expected = model.evaluate_trajectory_state(reference, s, g)
     torch.testing.assert_close(geo['position'], expected['position'], atol=1e-5, rtol=1e-5)
     native_audit = model.audit_trajectory_state_curvature(reference, s, g)

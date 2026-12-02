@@ -6,8 +6,8 @@ import argparse
 from pathlib import Path
 
 from baselines.evaluate import _checkpoint_environment_names
-from map_config import MAP_YAW_BINS, SAFETY_COST_CONFIG, STABILITY_MAP_FILENAME, discover_environments
-from tools.data.generate_stability_maps import process_one_env
+from path_meanflow.config import MAP_YAW_BINS, SAFETY_COST_CONFIG, STABILITY_MAP_FILENAME, discover_environments
+from apps.data_tools.generate_stability_maps import process_one_env
 
 
 def main() -> None:

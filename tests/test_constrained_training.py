@@ -7,14 +7,14 @@ from unittest.mock import patch
 import numpy as np
 import torch
 from scipy.interpolate import BSpline, make_interp_spline
-from map_config import MAP_CONFIG, SAFETY_COST_CONFIG, STABILITY_MAP_FILENAME
-from bspline_utils import cubic_curvature_extrema
+from path_meanflow.config import MAP_CONFIG, SAFETY_COST_CONFIG, STABILITY_MAP_FILENAME
+from path_meanflow.geometry.bspline import cubic_curvature_extrema
 
-from boundary_constrained_path import BoundaryConstrainedPathRepresentation
-from geometry.constrained_training import (
+from path_meanflow.geometry.boundary_path import BoundaryConstrainedPathRepresentation
+from path_meanflow.geometry.target_fit import (
     ConstrainedTargetCache, RejectedTarget, collate_admitted_targets, fitting_matrices, rejection_reasons,
 )
-from geometry.constrained_fit import fit_constrained_path
+from path_meanflow.geometry.target_fit import fit_constrained_path
 
 
 class ConstrainedTrainingTest(unittest.TestCase):
@@ -34,7 +34,7 @@ class ConstrainedTrainingTest(unittest.TestCase):
         self.assertLess(repaired['baseline_max_curvature'], limit)
         self.assertLess(repaired['original_saved_point_stability_margin_min_m'], SAFETY_COST_CONFIG.d_safe_meters)
         self.assertTrue(repaired['optimization_rounds'])
-        self.assertTrue(repaired['legacy_stability_ok'])
+        self.assertTrue(repaired['stability_ok'])
         self.assertTrue(repaired['curvature_ok'])
         self.assertLess(repaired['position_rmse_m'], .05)
 
@@ -65,22 +65,6 @@ class ConstrainedTrainingTest(unittest.TestCase):
         u, k = cubic_curvature_extrema(folded.c, knots)
         self.assertTrue(np.isinf(k[np.isclose(u, .5)]).any())
 
-    def test_optional_diagnostics_skip_rejected_targets(self):
-        from posterior_pipeline import (mask_leakage_diagnostics,
-            mask_generation_diagnostics, noise_invariance_diagnostics)
-        class RejectedDataset:
-            def __len__(self): return 2
-            def __getitem__(self, index): return RejectedTarget(index, ('curvature',))
-            def get_item(self, index, **kwargs): return self[index]
-        data = RejectedDataset()
-        self.assertEqual(mask_leakage_diagnostics(data)['samples'], 0)
-        self.assertEqual(mask_generation_diagnostics(data)['samples'], 0)
-        model = torch.nn.Linear(1, 1)
-        self.assertTrue(model.training)
-        result = noise_invariance_diagnostics(model, data, 'cpu', max_contexts=2, noise_draws=2)
-        self.assertEqual(result['contexts'], 0)
-        self.assertTrue(model.training)
-
     def test_collation_keeps_only_admitted_indices_and_reports_empty_batch(self):
         a = dict(index=torch.tensor(3))
         b = dict(index=torch.tensor(9))
@@ -109,7 +93,7 @@ class ConstrainedTrainingTest(unittest.TestCase):
                 self.assertTrue(torch.is_grad_enabled())
                 visualization['candidate_state'] = np.zeros((22, 2), np.float32)
                 return dict(seconds=0., optimization_rounds=[])
-            with patch('geometry.constrained_training.fit_constrained_path', side_effect=solve) as fit:
+            with patch('path_meanflow.geometry.target_fit.fit_constrained_path', side_effect=solve) as fit:
                 cache = ConstrainedTargetCache(root/'cache')
                 with torch.no_grad():
                     state, metrics = cache.get(env/'path_0.p', path, map_data, cost, rep)

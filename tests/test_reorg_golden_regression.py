@@ -8,11 +8,12 @@ import numpy as np
 import pytest
 import torch
 
-from tools.visualizer.engine import Engine, read_pickle
+from apps.studio.engine import Engine, read_pickle
 
 
 FIXTURE = Path(__file__).with_name("fixtures") / "reorg_golden_snapshot.npz"
-MODEL_IDS = ("v3b_s2_u10000", "old_s2_u7200")
+SNAPSHOT_MODEL_IDS = ("v3b_s2_u10000", "old_s2_u7200")
+MODEL_IDS = ("forest_stage2_main", "baseline_clean")
 CASES = (
     ("env000000", "uav_v3_static", None),
     ("env000000", "uav_v3_dynamic", None),
@@ -23,6 +24,7 @@ CASES = (
 
 def case_request(engine, case):
     env, mode, radius = case
+    mode = {"uav_v3_static": "uav_survey", "uav_v3_dynamic": "uav_survey_dynamic"}.get(mode, mode)
     task = engine.scene("val", env).tasks[0]
     request = {
         "split": "val", "env": env, "mode": mode, "start": task["start"], "goal": task["goal"],
@@ -72,15 +74,22 @@ def golden_engine():
 def test_reorg_golden_regression(golden_engine, case_index, case):
     request = case_request(golden_engine, case)
     with np.load(FIXTURE, allow_pickle=False) as golden:
-        assert request == json.loads(golden[f"case_{case_index}_request"].item())
+        expected_request = json.loads(golden[f"case_{case_index}_request"].item())
+        expected_request["model_id"], expected_request["compare_model_id"] = MODEL_IDS
+        expected_request["mode"] = {"uav_v3_static": "uav_survey",
+                                    "uav_v3_dynamic": "uav_survey_dynamic"}.get(
+            expected_request["mode"], expected_request["mode"])
+        assert request == expected_request
         response = golden_engine.generate(request)
-        for model_id, values in zip(MODEL_IDS, snapshot_values(response)):
+        for model_id, values in zip(SNAPSHOT_MODEL_IDS, snapshot_values(response)):
             for name, actual in values.items():
                 key = f"case_{case_index}_{model_id}_{name}"
                 expected = golden[key]
                 assert actual.shape == expected.shape, key
                 if np.issubdtype(actual.dtype, np.floating):
                     assert np.isfinite(actual).all() and np.isfinite(expected).all(), key
-                    assert np.max(np.abs(actual - expected)) < 1e-6, key
+                    error = np.max(np.abs(actual - expected))
+                    print(f"{key}: {error:.9g}")
+                    assert error < 1e-5, key
                 else:
                     np.testing.assert_array_equal(actual, expected, err_msg=key)

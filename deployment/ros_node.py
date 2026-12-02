@@ -12,9 +12,9 @@ from nav_msgs.srv import GetPlan, GetPlanResponse
 from std_msgs.msg import String
 import torch
 
-from deployment.inference import PathMeanFlowPlanner
+from path_meanflow.inference.planner import PathMeanFlowPlanner
 from deployment.maps import terrain_from_grid_map
-from map_config import SAFETY_COST_CONFIG
+from path_meanflow.config import SAFETY_COST_CONFIG
 
 
 def planar_pose(message):

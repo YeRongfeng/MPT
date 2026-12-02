@@ -7,8 +7,8 @@ from pathlib import Path
 import numpy as np
 from scipy.interpolate import RegularGridInterpolator
 
-from map_config import MAP_CONFIG, MAP_RESOLUTION, SAFETY_COST_CONFIG
-from path_inputs import erode_mask_for_vehicle
+from path_meanflow.config import MAP_CONFIG, MAP_RESOLUTION, SAFETY_COST_CONFIG
+from path_meanflow.perception.raster_inputs import erode_mask_for_vehicle
 
 TERRAIN_LAYERS = ("elevation", "normal_x", "normal_y", "normal_z", "obstacle_mask")
 

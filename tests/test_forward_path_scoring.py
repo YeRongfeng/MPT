@@ -5,8 +5,8 @@ import numpy as np
 import torch
 
 from baselines.common import evaluate_xy_path, infeasible_result, summarize_records
-from grad_optimizer import trajectory_validity_metrics
-from map_config import MAP_CONFIG
+from path_meanflow.physics.auditor import trajectory_validity_metrics
+from path_meanflow.config import MAP_CONFIG
 
 
 class ForwardPathScoringTests(unittest.TestCase):

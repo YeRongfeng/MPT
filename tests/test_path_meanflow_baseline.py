@@ -15,7 +15,7 @@ class _CanonicalModel:
     def __init__(self):
         self.map_shape = None
 
-    def sample(self, map_input, start, goal, **kwargs):
+    def sample_one_step(self, map_input, start, goal, **kwargs):
         self.map_shape = tuple(map_input.shape)
         return torch.zeros(1, self.num_edges, 2, device=map_input.device)
 
@@ -43,8 +43,8 @@ class PathMeanFlowBaselineTests(unittest.TestCase):
     def test_canonical_checkpoint_uses_padded_map_and_returns_physical_path(self):
         model = _CanonicalModel()
         checkpoint = {
-            "stage": "stage2_direct_privileged_cost",
-            "canonicalization_semantics": "task_midpoint_frame_padded_raster_v3",
+            "stage": "stage2",
+            "canonicalization_semantics": "task_aligned_padded_raster",
         }
         task = SimpleNamespace(
             normals=np.dstack(
@@ -73,7 +73,7 @@ class PathMeanFlowBaselineTests(unittest.TestCase):
         np.testing.assert_allclose(result["path"][-1], task.goal, atol=2e-6)
         self.assertEqual(
             result["canonicalization_semantics"],
-            "task_midpoint_frame_padded_raster_v3",
+            "task_aligned_padded_raster",
         )
 
 
