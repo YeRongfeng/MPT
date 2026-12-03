@@ -14,6 +14,7 @@ bridge in the production method.
 
 from __future__ import annotations
 
+from functools import lru_cache
 import math
 
 import numpy as np
@@ -50,6 +51,12 @@ def _basis_derivatives(
         first[:, index] = spline.derivative(1)(parameter)
         second[:, index] = spline.derivative(2)(parameter)
     return basis, first, second, knots
+
+
+@lru_cache(maxsize=8)
+def _derivative_grid(samples, controls, degree, device, dtype):
+    _, first, second, _ = _basis_derivatives(samples, controls, degree)
+    return tuple(torch.as_tensor(matrix, device=device, dtype=dtype) for matrix in (first, second))
 
 
 class FirstOrderBoundaryConstrainedBSpline(nn.Module):
@@ -431,6 +438,11 @@ class FirstOrderBoundaryConstrainedBSpline(nn.Module):
             "yaw": yaw,
             "curvature": curvature,
         }
+
+    def derivatives_on_grid(self, control, num_points):
+        """Evaluate analytic derivatives of controls in their existing units."""
+        basis = _derivative_grid(num_points, self.num_control_points, self.degree, control.device, control.dtype)
+        return tuple(torch.einsum("nc,bcd->bnd", matrix, control) for matrix in basis)
 
     def endpoint_yaw_errors(
         self,

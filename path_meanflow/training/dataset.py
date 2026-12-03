@@ -19,7 +19,7 @@ from path_meanflow.geometry.canonical import canonicalize_map, canonicalize_traj
 from path_meanflow.geometry.target_fit import ConstrainedTargetCache, RejectedTarget, fitting_matrices, rejection_reasons
 from path_meanflow.perception.raster_inputs import MASK_NOISE_SEED_OFFSET, build_masked_normal_input, erode_mask_for_vehicle
 from path_meanflow.geometry.raster import polyline_cells
-from path_meanflow.perception.uav_survey import generate_survey_mask
+from path_meanflow.perception.uav_survey import generate_survey_mask, place_counterfactual_obstacles
 from path_meanflow.physics.stability_map import stability_cache_is_compatible, stability_source_map_sha256
 
 
@@ -46,7 +46,7 @@ class ForestDataset(Dataset):
     """Read training demonstrations or endpoint manifests from train/val only."""
 
     def __init__(self, root, split, *, extra_obstacles, p_mask, mask_seed,
-                 target_cache=None, environments=None, with_stability=True):
+                 target_cache=None, environments=None, with_stability=True, counterfactual_pairing=False):
         if split not in ("train", "val"):
             raise ValueError("ForestDataset accepts the development train and val splits")
         self.root = Path(root) / split
@@ -56,6 +56,7 @@ class ForestDataset(Dataset):
         self.mask_seed = mask_seed
         self.with_stability = with_stability
         self.targets = target_cache
+        self.counterfactual_pairing = counterfactual_pairing
         self.representation = BoundaryConstrainedPathRepresentation() if target_cache else None
         self.epoch_variant = 0
         self.mask_epoch = torch.zeros((), dtype=torch.int64).share_memory_()
@@ -184,9 +185,30 @@ class ForestDataset(Dataset):
             item["path_coordinates"] = target.reshape(22, 2)
         if self.with_stability:
             item["cost_map"] = torch.from_numpy(scene.cost_map)
+        if self.counterfactual_pairing:
+            item.update(canonical_normals=torch.from_numpy(values[1:4]),
+                        canonical_visible=torch.from_numpy(visible > 0.5),
+                        canonical_support=torch.from_numpy(support),
+                        canonical_elevation=torch.from_numpy(values[0]),
+                        mask_noise_seed=seed + MASK_NOISE_SEED_OFFSET)
         if return_mask_metadata:
             item["mask_metadata"] = metadata
         return item
+
+
+def counterfactual_observation(batch, index, path, rng, extra_clutter_prob):
+    visible = batch["canonical_visible"][index].numpy()
+    support = batch["canonical_support"][index].numpy()
+    endpoints = np.stack([batch[key][index].numpy() for key in ("start_pose", "goal_pose")])
+    obstacles, placed = place_counterfactual_obstacles(
+        visible, support, batch["canonical_elevation"][index].numpy(), endpoints, path, rng,
+        bounds=GRID.bounds, resolution=GRID.resolution, vehicle_radius_m=SAFETY.vehicle_radius_meters,
+        endpoint_corridor_m=SAFETY.endpoint_mask_corridor_meters, extra_clutter_prob=extra_clutter_prob,
+    )
+    mask = erode_mask_for_vehicle(visible & ~obstacles, resolution=GRID.resolution) * support
+    normals = batch["canonical_normals"][index].numpy().transpose(1, 2, 0)
+    encoded = build_masked_normal_input(normals, mask, int(batch["mask_noise_seed"][index]))
+    return torch.from_numpy(encoded).permute(2, 0, 1), torch.from_numpy(mask), placed
 
 
 def limit_contexts(dataset, count):

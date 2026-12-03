@@ -59,6 +59,13 @@ class Stage2Config(TrainingConfig):
     eval_every_updates: int = 100
     max_regression_rate: float = 0.05
     grad_clip_norm: float = 1.0
+    curvature_safe_limit: float | None = None
+    curvature_softplus_beta: float | None = None
+    curvature_num_points: int | None = None
+    counterfactual_pairing: bool = False
+    counterfactual_extra_clutter_prob: float = 0.5
+    allow_stage2_warmstart: bool = False
+    milestone_updates: tuple[int, ...] = ()
 
 
 def read_yaml(path):
@@ -85,6 +92,8 @@ def load_training_config(path, stage, overrides=None):
         raise ValueError("Expected a forest development train/val dataset")
     values["dataset"] = DatasetConfig(**dataset)
     values.update(overrides or {})
+    if "milestone_updates" in values:
+        values["milestone_updates"] = tuple(values["milestone_updates"])
     for name in ("output", "prior_checkpoint"):
         if name in values:
             values[name] = Path(values[name])
@@ -111,6 +120,17 @@ def load_training_config(path, stage, overrides=None):
                    "eval_every_updates"]
         if not all(math.isfinite(x) and x > 0 for x in (config.curvature_limit, config.grad_clip_norm)):
             raise ValueError("Stage 2 curvature limit and gradient norm must be positive")
+        for name in ("curvature_safe_limit", "curvature_softplus_beta"):
+            value = getattr(config, name)
+            if value is not None and (not math.isfinite(value) or value <= 0):
+                raise ValueError(f"{name} must be positive")
+        points = config.curvature_num_points
+        if points is not None and (type(points) is not int or points < 4):
+            raise ValueError("curvature_num_points must be an integer of at least four")
+        if not 0 <= config.counterfactual_extra_clutter_prob <= 1:
+            raise ValueError("counterfactual_extra_clutter_prob must be in [0, 1]")
+        if any(type(update) is not int or update <= 0 for update in config.milestone_updates):
+            raise ValueError("milestone_updates must contain positive integers")
         if not 0 <= config.max_regression_rate <= 1:
             raise ValueError("Stage 2 max_regression_rate must be in [0, 1]")
     for name in counts:

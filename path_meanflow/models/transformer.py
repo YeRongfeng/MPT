@@ -210,6 +210,10 @@ class PathMeanFlowTransformer(nn.Module):
         geometry["curvature"] = geometry["curvature"] / scale
         return geometry
 
+    def curvature_training_derivatives(self, control_points, num_points):
+        """Sample the curvature loss grid from decoded controls in meters."""
+        return self.trajectory_representation.derivatives_on_grid(control_points, num_points)
+
     def audit_trajectory_state_curvature(self, state, start_pose, goal_pose):
         """Return physical curvature on the representation's 1001-point grid."""
         state = self.validate_path_coordinates(state)

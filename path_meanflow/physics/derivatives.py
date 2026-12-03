@@ -34,6 +34,7 @@ def stable_analytic_curvature_violation(
     curvature_limit=SAFETY_COST_CONFIG.curvature_limit,
     minimum_segment_meters=SAFETY_COST_CONFIG.curvature_min_segment_meters,
     num_trajectory_points=DENSE_TRAJECTORY_POINTS,
+    softplus_beta: float | None = None,
 ):
     """Return a well-conditioned surrogate for ``curvature > limit``.
 
@@ -43,9 +44,9 @@ def stable_analytic_curvature_violation(
 
     Optimizing the usual quotient directly is ill-conditioned near a local
     stationary point.  We therefore optimize its algebraic positive margin
-    and normalize by a denominator with a physical speed floor.  The zero set
-    and violation sign are unchanged; exact hard acceptance still uses the
-    dense analytic curvature audit.
+    and normalize by a denominator with a physical speed floor. The optional
+    softplus gives a gradient on both sides of the training limit. Hard
+    acceptance uses the separate analytic curvature audit.
     """
     first = torch.as_tensor(first_derivative)
     second = torch.as_tensor(
@@ -85,7 +86,11 @@ def stable_analytic_curvature_violation(
     normalization = float(curvature_limit) * (
         speed_cubed + speed_floor**3
     )
-    violation = F.relu(algebraic_margin) / normalization
+    if softplus_beta is None:
+        violation = F.relu(algebraic_margin) / normalization
+    else:
+        signed_ratio = algebraic_margin / normalization
+        violation = F.softplus(softplus_beta * signed_ratio) / softplus_beta
     return violation, speed
 
 

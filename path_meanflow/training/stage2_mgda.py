@@ -4,9 +4,10 @@ import torch
 
 from path_meanflow.config import CANONICAL_MAP_CONFIG, MAP_CONFIG, SAFETY_COST_CONFIG
 from path_meanflow.geometry.poses import decanonicalize_geometry, normalize_poses
-from path_meanflow.physics.mgda import combine_parameter_gradients
+from path_meanflow.physics.mgda import OBJECTIVES, combine_parameter_gradients
 from path_meanflow.physics.safety_cost import differentiable_safety_cost
 from path_meanflow.physics.sampling import build_signed_mask_distance_map
+from .dataset import counterfactual_observation
 
 
 def stage2_forward(
@@ -18,6 +19,9 @@ def stage2_forward(
     source_generator=None,
     source=None,
     curvature_limit=None,
+    curvature_safe_limit=None,
+    curvature_softplus_beta=None,
+    curvature_num_points=None,
 ):
     """Differentiable sampled-state forward pass and privileged task cost."""
     curvature_limit = float(SAFETY_COST_CONFIG.curvature_limit if curvature_limit is None else curvature_limit)
@@ -89,6 +93,10 @@ def stage2_forward(
         goal_model,
     )
     physical_geometry = decanonicalize_geometry(geometry, physical_start_k, physical_goal_k)
+    curvature_derivatives = None
+    if curvature_num_points is not None and curvature_num_points != geometry["position"].shape[1]:
+        # These controls are in meters. Curvature is invariant to the rotation into world coordinates.
+        curvature_derivatives = model.curvature_training_derivatives(geometry["control_points"], curvature_num_points)
     _, components = differentiable_safety_cost(
         physical_geometry["position"],
         physical_start_k,
@@ -99,6 +107,7 @@ def stage2_forward(
         analytic_curvature=physical_geometry["curvature"],
         analytic_first_derivative=physical_geometry["first_derivative"],
         analytic_second_derivative=physical_geometry["second_derivative"],
+        curvature_derivatives=curvature_derivatives,
         mask=mask_k,
         signed_mask_distance_map=signed_mask,
         mask_trajectory=geometry["position"],
@@ -106,6 +115,8 @@ def stage2_forward(
         return_per_sample=True,
         return_components=True,
         curvature_limit=curvature_limit,
+        curvature_safe_limit=curvature_safe_limit,
+        curvature_softplus_beta=curvature_softplus_beta,
     )
     return {
         "state": state,
@@ -146,27 +157,71 @@ def _admit_stage2_mask_batch(batch):
     }
 
 
+@torch.no_grad()
+def counterfactual_pair_batch(model, batch, device, *, sources_per_context, source_generator, rng,
+                              extra_clutter_prob):
+    """Interleave clean and obstructed contexts with identical Gaussian sources."""
+    contexts = len(batch["map"])
+    repeats = sources_per_context
+    source = torch.randn(contexts, repeats, model.num_edges, 2, device=device, generator=source_generator)
+    start, goal = normalize_poses(
+        batch["start_pose"].repeat_interleave(repeats, dim=0),
+        batch["goal_pose"].repeat_interleave(repeats, dim=0), model.coordinate_scale, device,
+    )
+    maps = batch["map"].to(device).repeat_interleave(repeats, dim=0)
+    state = model.sample_one_step(maps, start, goal, source.flatten(0, 1), return_state=True)
+    paths = model.evaluate_trajectory_state(state, start, goal)["position"].unflatten(0, (contexts, repeats))
+    chosen = rng.integers(repeats, size=contexts)
+    paths = paths[range(contexts), chosen].cpu().numpy()
+    paired = {key: batch[key].repeat_interleave(2, dim=0) for key in (
+        "map", "mask", "start_pose", "goal_pose", "physical_start_pose", "physical_goal_pose", "cost_map",
+    )}
+    hits = 0
+    for index, path in enumerate(paths):
+        encoded, mask, placed = counterfactual_observation(batch, index, path, rng, extra_clutter_prob)
+        paired["map"][2 * index + 1] = encoded
+        paired["mask"][2 * index + 1] = mask
+        hits += placed
+    return paired, source.repeat_interleave(2, dim=0).flatten(0, 1), hits / contexts
+
+
 def stage2_step(model, batch, optimizer, device, *, sources_per_context, source_generator, curvature_limit,
-                grad_clip_norm=1.0):
+                grad_clip_norm=1.0, curvature_safe_limit=None, curvature_softplus_beta=None,
+                curvature_num_points=None, counterfactual_rng=None, counterfactual_extra_clutter_prob=0.5):
     """Optimize the deployed one-step endpoint using full-parameter F/S/K gradients."""
     model.eval()
     optimizer.zero_grad(set_to_none=True)
+    source = None
+    pairing_metrics = {}
+    if counterfactual_rng is not None:
+        batch, source, placed_ratio = counterfactual_pair_batch(
+            model, batch, device, sources_per_context=sources_per_context, source_generator=source_generator,
+            rng=counterfactual_rng, extra_clutter_prob=counterfactual_extra_clutter_prob,
+        )
+        pairing_metrics["cf_placed_ratio"] = placed_ratio
     output = stage2_forward(
         model, batch, device, sources_per_context=sources_per_context,
-        source_generator=source_generator, curvature_limit=curvature_limit,
+        source_generator=source_generator, source=source, curvature_limit=curvature_limit,
+        curvature_safe_limit=curvature_safe_limit, curvature_softplus_beta=curvature_softplus_beta,
+        curvature_num_points=curvature_num_points,
     )
     loss = output["task_cost"].mean()
     if not torch.isfinite(loss):
         raise FloatingPointError("Non-finite Stage 2 task cost")
     metrics = combine_parameter_gradients(model, output, device)
+    if counterfactual_rng is not None:
+        for label, component in OBJECTIVES:
+            means = output["components"][component].detach().reshape(-1, 2, sources_per_context).mean(dim=(0, 2))
+            pairing_metrics[f"base_L_{label}"], pairing_metrics[f"cf_L_{label}"] = means.tolist()
     norm = torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip_norm, error_if_nonfinite=True)
     optimizer.step()
-    return dict(task_cost=float(loss.detach()), gradient_norm=float(norm), **metrics)
+    return dict(task_cost=float(loss.detach()), gradient_norm=float(norm), **metrics, **pairing_metrics)
 
 
 def train_stage2(config, device):
     from dataclasses import replace
     import json
+    import numpy as np
 
     from torch.utils.data import DataLoader, Subset
     from .checkpoints import CANONICALIZATION_SEMANTICS, load_checkpoint, model_from_checkpoint, save_checkpoint
@@ -175,27 +230,33 @@ def train_stage2(config, device):
 
     output = config.output
     output.mkdir(parents=True, exist_ok=True)
-    if any(output.glob("stage2_*.pth")):
+    if any(output.glob("stage2_*.pth")) or any((output / f"u{update}.pth").exists()
+                                              for update in config.milestone_updates):
         raise FileExistsError(f"Stage 2 output already contains checkpoints: {output}")
     prior = load_checkpoint(config.prior_checkpoint)
-    if (prior.get("stage") != "stage1" or prior.get("canonicalization_semantics") != CANONICALIZATION_SEMANTICS
+    accepted_stages = ("stage1", "stage2") if config.allow_stage2_warmstart else ("stage1",)
+    if (prior.get("stage") not in accepted_stages or prior.get("canonicalization_semantics") != CANONICALIZATION_SEMANTICS
             or prior.get("observation") != config.observation):
-        raise ValueError("Stage 2 needs a task-aligned Stage 1 survey checkpoint")
+        raise ValueError(f"Stage 2 needs a task-aligned survey checkpoint from {accepted_stages}")
     if prior.get("safety_cost_config") != SAFETY_COST_CONFIG.to_dict():
-        raise ValueError("Stage 1 and Stage 2 physical settings differ")
+        raise ValueError("Prior and Stage 2 physical settings differ")
     model_args = prior["model_args"]
     model = model_from_checkpoint(prior, device)
     split = prior.get("stage1_environment_split", {})
     if not split.get("train") or not split.get("validation"):
         raise ValueError("Stage 1 checkpoint must record the training and validation environments")
-    settings = dict(extra_obstacles=config.extra_obstacles, p_mask=config.p_mask, mask_seed=config.mask_seed)
-    train = ForestDataset(config.dataset.root, config.dataset.train_split, environments=split["train"], **settings)
+    settings = dict(p_mask=config.p_mask, mask_seed=config.mask_seed)
+    train = ForestDataset(config.dataset.root, config.dataset.train_split, environments=split["train"],
+                          extra_obstacles="none" if config.counterfactual_pairing else config.extra_obstacles,
+                          counterfactual_pairing=config.counterfactual_pairing, **settings)
     validation = ForestDataset(config.dataset.root, config.dataset.validation_split,
-                               environments=split["validation"], **settings)
+                               environments=split["validation"], **settings,
+                               extra_obstacles="corridor_dynamic" if config.counterfactual_pairing else config.extra_obstacles)
     del prior
 
     data_generator = torch.Generator().manual_seed(config.seed + 60_000)
     source_generator = torch.Generator(device=device).manual_seed(config.seed + 80_000)
+    pairing_rng = np.random.default_rng(config.seed + 100_000) if config.counterfactual_pairing else None
     train_loader = DataLoader(limit_contexts(train, config.max_contexts), batch_size=config.batch_size, shuffle=True,
                               generator=data_generator, num_workers=config.num_workers)
     indices = validation_indices(validation, config.validation_contexts, config.seed + 70_000)
@@ -229,19 +290,23 @@ def train_stage2(config, device):
         train.epoch_variant = epoch
         for batch in train_loader:
             admitted = _admit_stage2_mask_batch(batch)
-            if admitted is None:
+            if admitted is None or (config.counterfactual_pairing and len(admitted["map"]) < config.batch_size):
                 continue
             metrics = stage2_step(
                 model, admitted, optimizer, device, sources_per_context=config.sources_per_context,
                 source_generator=source_generator, curvature_limit=config.curvature_limit,
                 grad_clip_norm=config.grad_clip_norm,
+                curvature_safe_limit=config.curvature_safe_limit, curvature_softplus_beta=config.curvature_softplus_beta,
+                curvature_num_points=config.curvature_num_points, counterfactual_rng=pairing_rng,
+                counterfactual_extra_clutter_prob=config.counterfactual_extra_clutter_prob,
             )
             update += 1
             entry = dict(update=update, attempted=len(batch["map"]), admitted=len(admitted["map"]), **metrics)
             steps.append(entry)
-            if update == 1 or update % config.eval_every_updates == 0:
+            if config.counterfactual_pairing or update == 1 or update % config.eval_every_updates == 0:
                 print("stage2 train " + json.dumps(entry, allow_nan=False), flush=True)
-            if update % config.eval_every_updates == 0 or update == config.max_updates:
+            milestone = update in config.milestone_updates
+            if update % config.eval_every_updates == 0 or update == config.max_updates or milestone:
                 scores = validate_stage2(model, validation_loader, device, baseline_snapshot=snapshot,
                                          **evaluation_options)
                 admissible = validation_is_admissible(scores, config.max_regression_rate)
@@ -249,6 +314,8 @@ def train_stage2(config, device):
                     best = validation_key(scores)
                     save("stage2_best.pth", scores, epoch)
                 save("stage2_last.pth", scores, epoch)
+                if milestone:
+                    save(f"u{update}.pth", scores, epoch)
                 record = dict(update=update, epoch=epoch, validation=scores, admissible=admissible)
                 history.append(record)
                 print("stage2 " + json.dumps(record, allow_nan=False), flush=True)

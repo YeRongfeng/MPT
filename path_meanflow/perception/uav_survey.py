@@ -145,7 +145,8 @@ def _survey_required_observed(observed, pixels, closing):
 
 
 def _survey_place_extra_obstacles(free, support, terrain, required, trajectory, endpoints, headings,
-                              rng, bounds, resolution, vehicle_radius_m):
+                              rng, bounds, resolution, vehicle_radius_m, *,
+                              candidate_centers=None, target_count=None, check_configuration=False):
     from scipy.ndimage import binary_dilation, binary_erosion, distance_transform_edt, label
 
     shape = free.shape
@@ -153,6 +154,20 @@ def _survey_place_extra_obstacles(free, support, terrain, required, trajectory, 
     endpoint_pixels = path_pixels(endpoints[:, :2], shape, bounds, resolution)
     neighborhood = np.ones((3, 3), dtype=bool)
     traversable = free & support
+    configuration = None
+    if candidate_centers is not None or check_configuration:
+        configuration = erode_mask_for_vehicle(
+            free, vehicle_radius_meters=vehicle_radius_m, resolution=resolution,
+        ).astype(bool) & support
+
+    def preserves_configuration(extra):
+        remaining = erode_mask_for_vehicle(
+            free & ~extra, vehicle_radius_meters=vehicle_radius_m, resolution=resolution,
+        ).astype(bool) & support
+        components, _ = label(remaining, structure=neighborhood)
+        first, last = components[endpoint_pixels]
+        return bool(first and first == last and remaining[required & configuration].all())
+
     gentle = None
     if terrain is not None:
         dy, dx = np.gradient(terrain, resolution)
@@ -176,9 +191,12 @@ def _survey_place_extra_obstacles(free, support, terrain, required, trajectory, 
     level = next(((area, check_gentle, radius, kernel)
                   for area, check_gentle in levels
                   for radius, kernel in zip(widths, kernels) if connected(area, kernel)), None)
-    if level is None:
+    if level is None and candidate_centers is None:
         return extra, 0, None, False
-    corridor, check_gentle, corridor_radius, kernel = level
+    if candidate_centers is None:
+        corridor, check_gentle, corridor_radius, kernel = level
+    else:
+        corridor_radius, check_gentle = vehicle_radius_m, False
 
     grid_x, grid_y = _grid_centers(shape, bounds, resolution)
     extra_endpoint_guard = np.zeros_like(free)
@@ -205,7 +223,9 @@ def _survey_place_extra_obstacles(free, support, terrain, required, trajectory, 
             vehicle_radius_m + .35 + np.sqrt(2) * resolution
         )
     else:
-        target = int(rng.integers(2, 8))
+        target = (int(rng.integers(2, 8)) if target_count is None else target_count)
+        if candidate_centers is not None:
+            target = 1
         chord = endpoints[1, :2] - endpoints[0, :2]
         normal = np.array([-chord[1], chord[0]]) / max(np.linalg.norm(chord), 1e-8)
 
@@ -223,9 +243,12 @@ def _survey_place_extra_obstacles(free, support, terrain, required, trajectory, 
     margin = 2 * int(np.floor(corridor_radius / resolution + 1e-9)) + 1
     height, width = shape
     placed = 0
-    for _ in range(target * 12):
-        if rng.random() < .6:
-            if trajectory is None:
+    attempts = candidate_centers if candidate_centers is not None else [None] * (target * 12)
+    for on_policy_center in attempts:
+        if on_policy_center is not None or rng.random() < .6:
+            if on_policy_center is not None:
+                center = on_policy_center
+            elif trajectory is None:
                 center = endpoints[0, :2] + rng.uniform(.20, .80) * chord + rng.uniform(-2.8, 2.8) * normal
             elif arc[-1] > 0:
                 s = rng.uniform(0, arc[-1])
@@ -237,6 +260,8 @@ def _survey_place_extra_obstacles(free, support, terrain, required, trajectory, 
                 continue
             col, row = np.floor((center - [bounds[0], bounds[2]]) / resolution).astype(int)
             if not (0 <= row < height and 0 <= col < width and placeable[row, col]):
+                continue
+            if on_policy_center is not None and not configuration[row, col]:
                 continue
             if trajectory is not None and gentle is not None and not gentle[row, col]:
                 continue
@@ -266,6 +291,8 @@ def _survey_place_extra_obstacles(free, support, terrain, required, trajectory, 
         if not placeable[rr, cc].all() or extra[rr, cc].any():
             continue
         rr, cc = row + yy[candidate], col + xx[candidate]
+        if configuration is not None and required[rr, cc].any():
+            continue
         if trajectory is not None and not demo_safe[rr, cc].all():
             continue
 
@@ -276,16 +303,48 @@ def _survey_place_extra_obstacles(free, support, terrain, required, trajectory, 
         patch = np.s_[r0:r1, c0:c1]
         er, ec = endpoint_pixels
         contains_endpoint = ((er >= r0) & (er < r1) & (ec >= c0) & (ec < c1)).any()
-        clear_ring = (r0 >= 0 and c0 >= 0 and r1 <= height and c1 <= width and
+        clear_ring = (on_policy_center is None and r0 >= 0 and c0 >= 0 and r1 <= height and c1 <= width and
                       not contains_endpoint and corridor[patch].all() and not extra[patch].any())
         extra[rr, cc] = True
-        if clear_ring or connected(corridor & ~extra, kernel):
+        preserves_corridor = on_policy_center is not None or clear_ring or connected(corridor & ~extra, kernel)
+        if preserves_corridor and (configuration is None or preserves_configuration(extra)):
             placed += 1
             if placed == target:
                 break
         else:
             extra[rr, cc] = False
     return extra, placed, corridor_radius, check_gentle
+
+
+def place_counterfactual_obstacles(free, support, terrain, endpoints, path, rng, *,
+                                   bounds, resolution, vehicle_radius_m, endpoint_corridor_m,
+                                   extra_clutter_prob):
+    """Block a current proposal on the same survey, keeping its endpoints connected."""
+    headings = np.column_stack((np.cos(endpoints[:, 2]), np.sin(endpoints[:, 2])))
+    required = np.zeros_like(free)
+    for pose, heading, sign in zip(endpoints, headings, (1, -1)):
+        corridor = np.stack((pose[:2], pose[:2] + sign * endpoint_corridor_m * heading))
+        cells, _ = polyline_cells(corridor, free.shape, bounds, resolution)
+        required[cells] = True
+
+    arc = np.r_[0., np.cumsum(np.linalg.norm(np.diff(path, axis=0), axis=1))]
+    centers = np.empty((0, 2))
+    if np.isfinite(arc[-1]) and arc[-1] > 0:
+        samples = rng.uniform(.25, .75, size=12) * arc[-1]
+        centers = np.column_stack([np.interp(samples, arc, axis) for axis in path.T])
+
+    extra, placed, _, _ = _survey_place_extra_obstacles(
+        free, support, terrain, required, None, endpoints, headings,
+        rng, bounds, resolution, vehicle_radius_m, candidate_centers=centers,
+    )
+    if not placed or rng.random() < extra_clutter_prob:
+        clutter, _, _, _ = _survey_place_extra_obstacles(
+            free & ~extra, support, terrain, required, None, endpoints, headings,
+            rng, bounds, resolution, vehicle_radius_m,
+            target_count=int(rng.integers(1, 3)) if placed else None, check_configuration=True,
+        )
+        extra |= clutter
+    return extra, bool(placed)
 
 
 def generate_survey_layers(

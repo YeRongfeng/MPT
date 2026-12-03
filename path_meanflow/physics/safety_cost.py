@@ -35,6 +35,7 @@ def differentiable_safety_cost(
     analytic_curvature=None,
     analytic_first_derivative=None,
     analytic_second_derivative=None,
+    curvature_derivatives=None,
     mask=None,
     signed_mask_distance_map=None,
     mask_trajectory=None,
@@ -47,6 +48,8 @@ def differentiable_safety_cost(
     d_safe=SAFETY_COST_CONFIG.d_safe_meters,
     alpha=SAFETY_COST_CONFIG.softplus_alpha,
     curvature_limit=SAFETY_COST_CONFIG.curvature_limit,
+    curvature_safe_limit=None,
+    curvature_softplus_beta=None,
     boundary_safe_pixels=SAFETY_COST_CONFIG.boundary_safe_pixels,
     forbidden_weight=SAFETY_COST_CONFIG.forbidden_weight,
     stability_weight=SAFETY_COST_CONFIG.obstacle_weight,
@@ -164,24 +167,29 @@ def differentiable_safety_cost(
             f"analytic_curvature must be {tuple(traj_xy.shape[:2])}, got "
             f"{tuple(curvature.shape)}"
         )
-    if derivatives_provided[0]:
+    safe_limit = curvature_limit if curvature_safe_limit is None else curvature_safe_limit
+    if curvature_derivatives is not None or derivatives_provided[0]:
+        first, second = (analytic_first_derivative, analytic_second_derivative)
+        if curvature_derivatives is not None:
+            first, second = curvature_derivatives
         raw_turning_violation, analytic_speed = (
             stable_analytic_curvature_violation(
-                analytic_first_derivative,
-                analytic_second_derivative,
-                curvature_limit=curvature_limit,
+                first,
+                second,
+                curvature_limit=safe_limit,
                 minimum_segment_meters=(
                     SAFETY_COST_CONFIG.curvature_min_segment_meters
                 ),
-                num_trajectory_points=num_points,
+                num_trajectory_points=num_points if curvature_derivatives is None else first.shape[1],
+                softplus_beta=curvature_softplus_beta,
             )
         )
     else:
         # Compatibility path for diagnostics that only carry precomputed
         # curvature. Production Stage 2 forwards always provide derivatives.
-        raw_turning_violation = F.relu(
-            curvature / float(curvature_limit) - 1.0
-        )
+        signed_ratio = curvature / float(safe_limit) - 1.0
+        raw_turning_violation = (F.relu(signed_ratio) if curvature_softplus_beta is None else
+                                 F.softplus(curvature_softplus_beta * signed_ratio) / curvature_softplus_beta)
         analytic_speed = torch.full_like(curvature, float("nan"))
     # Near the hard boundary log1p(v) ~= v, while severe cusp-like outliers
     # receive a robust, unbounded penalty whose derivative cannot dominate an
@@ -204,15 +212,15 @@ def differentiable_safety_cost(
         short_segment_violation[:, :-1],
         short_segment_violation[:, 1:],
     )
-    # 极短线段与转角都属于同一个局部几何可执行性项。
-    curvature_point_violation = (
-        turning_violation
-        + float(short_segment_weight) * short_segment_point_violation
-    )
-    curvature_cost = top_tail_mean(
-        curvature_point_violation,
-        curvature_tail_ratio,
-    )
+    short_segment_penalty = float(short_segment_weight) * short_segment_point_violation
+    if curvature_derivatives is None:
+        curvature_point_violation = turning_violation + short_segment_penalty
+        curvature_cost = top_tail_mean(curvature_point_violation, curvature_tail_ratio)
+    else:
+        # Keep the short-segment test on its original physical grid.
+        curvature_point_violation = turning_violation
+        curvature_cost = (top_tail_mean(turning_violation, curvature_tail_ratio)
+                          + top_tail_mean(short_segment_penalty, curvature_tail_ratio))
 
     width, height, _ = map_info["size"]
     x_min, x_max, y_min, y_max = _safe_map_bounds(
