@@ -88,7 +88,8 @@ def test_guidance_ignores_hidden_normals_and_produces_gradients(model, observati
     torch.testing.assert_close(grad, altered_grad)
 
 
-def test_world_plan_uses_visible_task_and_locks_endpoints(model, monkeypatch):
+@pytest.mark.parametrize("count", [1, 16])
+def test_world_plan_uses_visible_task_and_locks_endpoints(model, monkeypatch, count):
     class VisibleTask:
         path_id = 7
         start = np.array([-2, -1, 0.45], dtype=np.float32)
@@ -105,8 +106,15 @@ def test_world_plan_uses_visible_task_and_locks_endpoints(model, monkeypatch):
     monkeypatch.setattr(neural, "_load_model", lambda *_: (model, metadata))
     task = VisibleTask()
     plan = neural.plan_neural_baseline(
-        task, method="spline_ddim_guidance", source_seed=3, eta=0.03, device="cpu",
+        task, method="spline_ddim_guidance", source_seed=3, eta=0.03, device="cpu", count=count,
     )
+    assert plan["num_candidates"] == count
+    if count == 16:
+        assert plan["found"] == (plan["gate_passed_count"] > 0)
+        if not plan["found"]:
+            assert plan["failure_reason"] == "visible_gate_rejected"
+            assert plan["path"] is None
+            return
     assert plan["found"]
     assert plan["path"].shape == (200, 3)
     assert plan["curvature_audit"].shape == (1001,)

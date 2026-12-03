@@ -221,7 +221,7 @@ def plan_neural_baseline(task, *, method, source_seed, device=None, checkpoint=N
     reason = None if found else "nonfinite_path"
     if count > 1:
         scores = score_visible_candidates(image, geometry, audit)
-        scores["gate_all_ok"] &= finite
+        scores["gate_all_ok"] = scores["gate_all_ok"] & finite
         selection, passed = _select(scores)
         index, found = int(selection), bool(passed)
         gate_passed = int(scores["gate_all_ok"].sum())
