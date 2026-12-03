@@ -177,7 +177,12 @@ Stage 1 默认导出第 20 轮。验证避障通过率以固定的 1,000 个端�
             scores = entry["validation"]
             lines.append(markdown_row(label, entry["update"], fmt(scores["task_cost"]),
                                       f'{scores["safe_at_1"]:.0%}', "是" if entry["admissible"] else "否"))
-        lines += ["", f'[逐 500 步验证]({Path("../../../") / s2 / "validation.jsonl"})。']
+        last = rows[-1]
+        scores = last["validation"]
+        lines += ["", f'第 {last["update"]:,} 步时，初始 Safe@1 合格题中有 '
+                  f'{scores["strict_to_invalid_count"]}/{scores["strict_to_invalid_denominator"]} '
+                  f'退步，新增 {scores["invalid_to_strict_count"]} 道合格题。'
+                  f' [逐 500 步验证]({Path("../../../") / s2 / "validation.jsonl"})']
     else:
         lines.append("Stage 2 验证待完成。")
 
@@ -205,6 +210,9 @@ Stage 1 默认导出第 20 轮。验证避障通过率以固定的 1,000 个端�
               "Gate@16 复用同一个 598 点 Visible Gate，所有拒绝计入全分母。"
               "CFM 与 DDIM 的地形 CNN 与走廊编码在一个查询中只算一次，"
               "带时间的引导 token 每步计算一次并广播给所有候选。", "",
+              "新基线在旋转时只插值可见法向。K=1 和 Gate@16 的首个源在 CPU/GPU 间固定配对。"
+              "Path MeanFlow 参考沿用 Batch 2A 的适配器，包括它的 K=1 栅格插值和设备端随机数规则。"
+              "方法间的结果以同题同观测模式为配对单位。", "",
               "CPU 为 i7-1165G7，Torch 使用 1 个计算线程。GPU 为 RTX 2060，计时计入设备同步。"
               "Setup 包括规划输入准备及 DDIM 可见距离场。Query 包括模型前向、"
               "多步积分或去噪、DDIM 可见梯度、解码和筛选。通用观测生成、一次性权重加载和完整地形评分在两列之外。", ""]
