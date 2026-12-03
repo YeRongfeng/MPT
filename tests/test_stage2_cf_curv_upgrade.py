@@ -1,3 +1,6 @@
+from dataclasses import replace
+import json
+
 import numpy as np
 import torch
 from scipy.interpolate import BSpline
@@ -11,9 +14,11 @@ from path_meanflow.geometry.raster import path_pixels, polyline_cells
 from path_meanflow.models.transformer import PathMeanFlowTransformer
 from path_meanflow.perception.raster_inputs import build_masked_normal_input, erode_mask_for_vehicle
 from path_meanflow.physics.derivatives import stable_analytic_curvature_violation
+from path_meanflow.physics.safety_cost import differentiable_safety_cost
+from path_meanflow.training.checkpoints import load_checkpoint, save_checkpoint
 from path_meanflow.training.config import load_training_config
 from path_meanflow.training.dataset import counterfactual_observation
-from path_meanflow.training.stage2_mgda import counterfactual_pair_batch, stage2_forward
+from path_meanflow.training.stage2_mgda import counterfactual_pair_batch, stage2_forward, train_stage2
 
 
 def test_curvature_soft_margin_has_gradient_below_limit():
@@ -85,11 +90,41 @@ def test_stage2_dense_derivatives_change_only_training_curvature(monkeypatch):
     hits = _derivative_grid.cache_info().hits
     model.curvature_training_derivatives(controls, 600)
     assert _derivative_grid.cache_info().hits == hits + 1
-    violation, _ = stable_analytic_curvature_violation(
+    violation, speed = stable_analytic_curvature_violation(
         first.float(), second.float(), num_trajectory_points=600, curvature_limit=1.38, softplus_beta=10.,
     )
-    expected_tail = torch.log1p(violation).topk(30, dim=1).values.mean(dim=1)
+    floor = 599 * SAFETY_COST_CONFIG.curvature_min_segment_meters
+    penalty = SAFETY_COST_CONFIG.short_segment_weight * F.relu(1.0 - speed / floor)
+    expected_tail = (torch.log1p(violation) + penalty).topk(30, dim=1).values.mean(dim=1)
     torch.testing.assert_close(dense["components"]["curvature"], expected_tail, rtol=2e-4, atol=2e-5)
+
+
+def test_dense_hinge_and_low_speed_gradient():
+    poses = torch.tensor([[-1., 0., 0.], [1., 0., 0.]])
+    path = torch.zeros(1, 200, 2)
+    path[0, :, 0] = torch.linspace(-1., 1., 200)
+    speed_floor = 599 * SAFETY_COST_CONFIG.curvature_min_segment_meters
+    first = torch.zeros(2, 600, 2)
+    first[..., 0] = 2.
+    first[1, 235, 0] = 0.25 * speed_floor
+    first.requires_grad_()
+    second = torch.zeros_like(first)
+    second[0, :, 1] = 5.2  # Curvature 1.30 with normal speed.
+    second.requires_grad_()
+    _, components = differentiable_safety_cost(
+        path.expand(2, -1, -1), poses[0], poses[1],
+        torch.ones(*MAP_CONFIG.map_shape, MAP_CONFIG.yaw_bins), MAP_CONFIG.cost_map_info(),
+        analytic_curvature=torch.zeros(2, 200), analytic_yaw=torch.zeros(2, 200),
+        curvature_derivatives=(first, second), curvature_limit=1.60, curvature_safe_limit=1.40,
+        return_per_sample=True, return_components=True,
+    )
+    weight = SAFETY_COST_CONFIG.short_segment_weight
+    torch.testing.assert_close(components["curvature"], torch.tensor([0., 0.75 * weight / 30]))
+    first_grad, second_grad = torch.autograd.grad(components["curvature"].sum(), (first, second))
+    assert torch.count_nonzero(first_grad[0]) == 0
+    assert torch.count_nonzero(second_grad) == 0
+    torch.testing.assert_close(first_grad[1, 235, 0], torch.tensor(-weight / (30 * speed_floor)))
+    assert torch.count_nonzero(first_grad[1]) == 1
 
 
 def test_counterfactual_pairs_share_sources_and_pixels(monkeypatch):
@@ -131,6 +166,33 @@ def test_counterfactual_pairs_share_sources_and_pixels(monkeypatch):
         assert start == goal != 0
 
 
+def test_counterfactual_candidates_prefer_safe_then_maximum_clearance(monkeypatch):
+    batch = _batch()
+    model = _model()
+    x = torch.linspace(-6., 6., 200)
+    lanes = torch.tensor([-2., -1., 0., 1.])
+    paths = torch.stack([torch.stack([x, torch.full_like(x, y)], dim=-1) for y in lanes])
+    batch["mask"].fill_(1.)
+    rows, _ = path_pixels(np.column_stack([np.zeros(4), lanes]), GRID.map_shape, GRID.bounds, GRID.resolution)
+    _, col = path_pixels(np.zeros((1, 2)), GRID.map_shape, GRID.bounds, GRID.resolution)
+    batch["mask"][0, rows[[0, 1, 3]], col[0]] = 0.
+    batch["mask"][1, :, col[0]-2:col[0]+3] = 0.
+    batch["mask"][1, rows[3], col[0]-2:col[0]+3] = 1.
+    batch["mask"][1, rows[3], col[0]] = 0.
+    monkeypatch.setattr(model, "sample_one_step", lambda *args, **kwargs: None)
+    monkeypatch.setattr(model, "evaluate_trajectory_state", lambda *args: {"position": paths.repeat(2, 1, 1)})
+    selected = []
+
+    def observe(batch, index, path, rng, extra_clutter_prob):
+        selected.append(path[0, 1])
+        return batch["map"][index], batch["mask"][index], True
+
+    monkeypatch.setattr("path_meanflow.training.stage2_mgda.counterfactual_observation", observe)
+    args = dict(sources_per_context=4, source_generator=torch.Generator().manual_seed(71), extra_clutter_prob=0.5)
+    counterfactual_pair_batch(model, batch, "cpu", rng=np.random.default_rng(19), **args)
+    assert selected == [0., 1.]
+
+
 def test_extra_clutter_and_narrow_corridor_fallback_preserve_route():
     batch = _batch()
     endpoints = torch.stack([batch["start_pose"][0, :2], batch["goal_pose"][0, :2]]).numpy()
@@ -151,3 +213,69 @@ def test_extra_clutter_and_narrow_corridor_fallback_preserve_route():
     assert not hit and (fallback.numpy() < clean).any()
     cells, _ = polyline_cells(endpoints, GRID.map_shape, GRID.bounds, GRID.resolution)
     assert fallback.numpy()[cells].all()
+
+
+def test_stage2_resume_replays_data_and_pairing_streams(tmp_path, monkeypatch):
+    class TinyDataset:
+        contexts = [("env", i) for i in range(8)]
+        epoch_variant = 0
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __len__(self):
+            return len(self.contexts)
+
+        def __getitem__(self, index):
+            return dict(map=torch.tensor([10 * self.epoch_variant + index], dtype=torch.float32),
+                        config_space_connected=index != 0)
+
+    def load_model(metadata, device):
+        linear = torch.nn.Linear(1, 1, bias=False)
+        linear.load_state_dict(metadata["model_state_dict"])
+        return linear.to(device)
+
+    def step(model, batch, optimizer, device, *, source_generator, counterfactual_rng, **kwargs):
+        noise = torch.rand(batch["map"].shape, generator=source_generator)
+        clutter = counterfactual_rng.random()
+        optimizer.zero_grad()
+        model(batch["map"] + noise).mean().mul(clutter).backward()
+        optimizer.step()
+        return dict(sampled=batch["map"].flatten().tolist(), noise=noise.flatten().tolist(), clutter=clutter)
+
+    def validate(model, *args, return_snapshot=False, baseline_snapshot=None, **kwargs):
+        scores = dict(task_cost=model.weight.item(), safe_at_1=0., strict_valid_rate=0.)
+        if return_snapshot:
+            return scores, {"baseline": model.weight.item()}
+        assert baseline_snapshot == {"baseline": 1.}
+        return scores
+
+    monkeypatch.setattr("path_meanflow.training.dataset.ForestDataset", TinyDataset)
+    monkeypatch.setattr("path_meanflow.training.checkpoints.model_from_checkpoint", load_model)
+    monkeypatch.setattr("path_meanflow.training.stage2_mgda.stage2_step", step)
+    monkeypatch.setattr("path_meanflow.training.stage2_validation.validate_stage2", validate)
+    model = torch.nn.Linear(1, 1, bias=False)
+    with torch.no_grad():
+        model.weight.fill_(1.)
+    prior = tmp_path / "stage1.pth"
+    save_checkpoint(prior, model, {}, stage="stage1", observation="uav_survey",
+                    safety_cost_config=SAFETY_COST_CONFIG.to_dict(),
+                    stage1_environment_split={"train": ["env"], "validation": ["env"]})
+    config = load_training_config("configs/train/stage2_forest_cf_curv_pilot_r2.yaml", "stage2", dict(
+        prior_checkpoint=str(prior), output=str(tmp_path / "full"), validation_contexts=1,
+        max_updates=5, eval_every_updates=1, milestone_updates=(2, 5),
+    ))
+    train_stage2(config, "cpu")
+    resumed = replace(config, output=tmp_path / "resumed")
+    train_stage2(replace(resumed, max_updates=2), "cpu")
+    train_stage2(resumed, "cpu", resume_checkpoint=resumed.output / "u2.pth")
+
+    full_history, resumed_history = [json.loads((run.output / "history.json").read_text())
+                                     for run in (config, resumed)]
+    assert full_history == resumed_history
+    full, continued = [load_checkpoint(run.output / "u5.pth") for run in (config, resumed)]
+    assert full["stage2_global_update"] == continued["stage2_global_update"] == 5
+    assert full["optimizer_state_dict"] == continued["optimizer_state_dict"]
+    for name in ("data_generator_state", "source_generator_state"):
+        assert torch.equal(full[name], continued[name])
+    torch.testing.assert_close(full["model_state_dict"], continued["model_state_dict"], rtol=0, atol=0)

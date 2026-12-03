@@ -63,15 +63,15 @@ def task_for(key, mode):
                      endpoint_poses=validation_endpoints()[key])
 
 
-def query(task, name, count):
-    return plan_path_meanflow(task.planner_view(), checkpoint=str(CHECKPOINTS[name]),
+def query(task, name, count, checkpoints=CHECKPOINTS):
+    return plan_path_meanflow(task.planner_view(), checkpoint=str(checkpoints[name]),
                               source_seed=SEED, device="cuda", num_candidates=count)
 
 
-def evaluate(tasks, names, tag):
+def evaluate(tasks, names, tag, *, run=RUN, checkpoints=CHECKPOINTS):
     results = {}
     for mode in MODES:
-        file = RUN / f"{tag}_{mode}.json"
+        file = run / f"{tag}_{mode}.json"
         if file.exists():
             saved = read(file)
             arms = [(name, count) for name in names for count in METHODS]
@@ -80,6 +80,9 @@ def evaluate(tasks, names, tag):
             if [(arm["name"], arm["count"]) for arm in saved["arms"]] != arms:
                 raise ValueError(f"Wrong checkpoint arms in {file}")
             for arm in saved["arms"]:
+                checkpoint = str(checkpoints[arm["name"]])
+                if arm.get("checkpoint", checkpoint) != checkpoint:
+                    raise ValueError(f"Wrong checkpoint path in {file}")
                 if [key(row) for row in arm["records"]] != tasks:
                     raise ValueError(f"Wrong task keys in {file}")
                 results[mode, arm["name"], arm["count"]] = arm["records"]
@@ -89,14 +92,15 @@ def evaluate(tasks, names, tag):
             task = task_for(task_key, mode)
             if task_index == 0:
                 for name, count in records:
-                    query(task, name, count)
+                    query(task, name, count, checkpoints)
             order = tuple(records) if task_index % 2 == 0 else tuple(reversed(records))
             for name, count in order:
-                planned = query(task, name, count)
+                planned = query(task, name, count, checkpoints)
                 records[name, count].append(score_plan(METHODS[count], task, planned, 0., mode))
             if (task_index + 1) % 100 == 0 or task_index + 1 == len(tasks):
                 print(f"{tag} {mode} {task_index + 1}/{len(tasks)}", flush=True)
-        arms = [dict(name=name, count=count, records=rows) for (name, count), rows in records.items()]
+        arms = [dict(name=name, count=count, checkpoint=str(checkpoints[name]), records=rows)
+                for (name, count), rows in records.items()]
         payload = dict(split="val", mask_seed=SEED, mode=mode, arms=arms)
         temporary = file.with_suffix(".tmp")
         temporary.write_text(json.dumps(payload, separators=(",", ":")) + "\n")
@@ -200,13 +204,13 @@ def failure_reason(tasks, mode, name, count, rows):
         yield ordinal, task_key, flags, audit["peak_curvature"]
 
 
-def paired_delta(old, new, excluded=()):
+def paired_delta(old, new, excluded=(), *, field=STRICT):
     groups = defaultdict(list)
     for before, after in zip(old, new, strict=True):
         if key(before) != key(after):
             raise ValueError("Unpaired records")
         if key(before) not in excluded:
-            groups[before["environment"]].append(int(after[STRICT]) - int(before[STRICT]))
+            groups[before["environment"]].append(int(after[field]) - int(before[field]))
     changes = Counter(delta for cluster in groups.values() for delta in cluster)
     totals = np.array([sum(cluster) for cluster in groups.values()])
     sizes = np.array([len(cluster) for cluster in groups.values()])
@@ -215,10 +219,10 @@ def paired_delta(old, new, excluded=()):
     return changes[1], changes[-1], 100 * totals.sum() / sizes.sum(), low, high
 
 
-def update_for(name):
+def update_for(name, checkpoints=CHECKPOINTS):
     if name == "frozen":
         return 0
-    _, metadata, _ = load_path_meanflow(str(CHECKPOINTS[name]), "cuda")
+    _, metadata, _ = load_path_meanflow(str(checkpoints[name]), "cuda")
     return metadata["stage2_global_update"]
 
 

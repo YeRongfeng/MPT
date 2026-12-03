@@ -217,9 +217,10 @@ def differentiable_safety_cost(
         curvature_point_violation = turning_violation + short_segment_penalty
         curvature_cost = top_tail_mean(curvature_point_violation, curvature_tail_ratio)
     else:
-        # Keep the short-segment test on its original physical grid.
-        curvature_point_violation = turning_violation
-        curvature_cost = (top_tail_mean(turning_violation, curvature_tail_ratio)
+        speed_floor = minimum_segment * (analytic_speed.shape[1] - 1)
+        low_speed_penalty = float(short_segment_weight) * F.relu(1.0 - analytic_speed / speed_floor)
+        curvature_point_violation = turning_violation + low_speed_penalty
+        curvature_cost = (top_tail_mean(curvature_point_violation, curvature_tail_ratio)
                           + top_tail_mean(short_segment_penalty, curvature_tail_ratio))
 
     width, height, _ = map_info["size"]

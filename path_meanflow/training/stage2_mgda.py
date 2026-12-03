@@ -4,6 +4,7 @@ import torch
 
 from path_meanflow.config import CANONICAL_MAP_CONFIG, MAP_CONFIG, SAFETY_COST_CONFIG
 from path_meanflow.geometry.poses import decanonicalize_geometry, normalize_poses
+from path_meanflow.geometry.raster import polyline_cells
 from path_meanflow.physics.mgda import OBJECTIVES, combine_parameter_gradients
 from path_meanflow.physics.safety_cost import differentiable_safety_cost
 from path_meanflow.physics.sampling import build_signed_mask_distance_map
@@ -170,15 +171,24 @@ def counterfactual_pair_batch(model, batch, device, *, sources_per_context, sour
     )
     maps = batch["map"].to(device).repeat_interleave(repeats, dim=0)
     state = model.sample_one_step(maps, start, goal, source.flatten(0, 1), return_state=True)
-    paths = model.evaluate_trajectory_state(state, start, goal)["position"].unflatten(0, (contexts, repeats))
-    chosen = rng.integers(repeats, size=contexts)
-    paths = paths[range(contexts), chosen].cpu().numpy()
+    paths = model.evaluate_trajectory_state(state, start, goal)["position"]
+    paths = paths.unflatten(0, (contexts, repeats)).cpu().numpy()
+    grid = CANONICAL_MAP_CONFIG
+    signed_masks = build_signed_mask_distance_map(batch["mask"], grid.cost_map_info()).numpy()
     paired = {key: batch[key].repeat_interleave(2, dim=0) for key in (
         "map", "mask", "start_pose", "goal_pose", "physical_start_pose", "physical_goal_pose", "cost_map",
     )}
     hits = 0
-    for index, path in enumerate(paths):
-        encoded, mask, placed = counterfactual_observation(batch, index, path, rng, extra_clutter_prob)
+    for index, candidates in enumerate(paths):
+        clearance = []
+        for path in candidates:
+            cells, inside = polyline_cells(path, grid.map_shape, grid.bounds, grid.resolution)
+            clearance.append(float(signed_masks[index][cells].min()) if inside else -float("inf"))
+        safe = [candidate for candidate, minimum in enumerate(clearance) if minimum > 0.0]
+        chosen = rng.choice(safe) if safe else max(range(repeats), key=clearance.__getitem__)
+        encoded, mask, placed = counterfactual_observation(
+            batch, index, candidates[chosen], rng, extra_clutter_prob,
+        )
         paired["map"][2 * index + 1] = encoded
         paired["mask"][2 * index + 1] = mask
         hits += placed
@@ -218,9 +228,11 @@ def stage2_step(model, batch, optimizer, device, *, sources_per_context, source_
     return dict(task_cost=float(loss.detach()), gradient_norm=float(norm), **metrics, **pairing_metrics)
 
 
-def train_stage2(config, device):
+def train_stage2(config, device, *, resume_checkpoint=None):
     from dataclasses import replace
+    from itertools import islice
     import json
+    from pathlib import Path
     import numpy as np
 
     from torch.utils.data import DataLoader, Subset
@@ -230,15 +242,25 @@ def train_stage2(config, device):
 
     output = config.output
     output.mkdir(parents=True, exist_ok=True)
-    if any(output.glob("stage2_*.pth")) or any((output / f"u{update}.pth").exists()
-                                              for update in config.milestone_updates):
-        raise FileExistsError(f"Stage 2 output already contains checkpoints: {output}")
-    prior = load_checkpoint(config.prior_checkpoint)
-    accepted_stages = ("stage1", "stage2") if config.allow_stage2_warmstart else ("stage1",)
+    history_path = output / "history.json"
+    if resume_checkpoint is None:
+        if any(output.glob("stage2_*.pth")) or any((output / f"u{update}.pth").exists()
+                                                  for update in config.milestone_updates):
+            raise FileExistsError(f"Stage 2 output already contains checkpoints: {output}")
+        prior = load_checkpoint(config.prior_checkpoint)
+        accepted_stages = ("stage1", "stage2") if config.allow_stage2_warmstart else ("stage1",)
+    else:
+        resume_checkpoint = Path(resume_checkpoint)
+        if resume_checkpoint.resolve().parent != output.resolve():
+            raise ValueError("Resume from the completed Stage 2 run's output directory")
+        prior = load_checkpoint(resume_checkpoint)
+        accepted_stages = ("stage2",)
     if (prior.get("stage") not in accepted_stages or prior.get("canonicalization_semantics") != CANONICALIZATION_SEMANTICS
             or prior.get("observation") != config.observation):
         raise ValueError(f"Stage 2 needs a task-aligned survey checkpoint from {accepted_stages}")
-    if prior.get("safety_cost_config") != SAFETY_COST_CONFIG.to_dict():
+    safety_config = replace(SAFETY_COST_CONFIG, curvature_limit=config.curvature_limit).to_dict()
+    expected_safety = SAFETY_COST_CONFIG.to_dict() if resume_checkpoint is None else safety_config
+    if prior.get("safety_cost_config") != expected_safety:
         raise ValueError("Prior and Stage 2 physical settings differ")
     model_args = prior["model_args"]
     model = model_from_checkpoint(prior, device)
@@ -252,8 +274,6 @@ def train_stage2(config, device):
     validation = ForestDataset(config.dataset.root, config.dataset.validation_split,
                                environments=split["validation"], **settings,
                                extra_obstacles="corridor_dynamic" if config.counterfactual_pairing else config.extra_obstacles)
-    del prior
-
     data_generator = torch.Generator().manual_seed(config.seed + 60_000)
     source_generator = torch.Generator(device=device).manual_seed(config.seed + 80_000)
     pairing_rng = np.random.default_rng(config.seed + 100_000) if config.counterfactual_pairing else None
@@ -265,11 +285,41 @@ def train_stage2(config, device):
     optimizer = torch.optim.SGD(model.parameters(), lr=config.learning_rate)
     evaluation_options = dict(sources_per_context=config.validation_sources, seed=config.seed + 90_000,
                               curvature_limit=config.curvature_limit)
-    baseline, snapshot = validate_stage2(model, validation_loader, device, **evaluation_options, return_snapshot=True)
-    best = validation_key(baseline)
-    history = [dict(update=0, validation=baseline, admissible=True)]
-    print("stage2 " + json.dumps(history[0], allow_nan=False), flush=True)
-    update = 0
+    if resume_checkpoint is None:
+        del prior
+        baseline, snapshot = validate_stage2(model, validation_loader, device, **evaluation_options, return_snapshot=True)
+        best = validation_key(baseline)
+        history = [dict(update=0, validation=baseline, admissible=True)]
+        print("stage2 " + json.dumps(history[0], allow_nan=False), flush=True)
+        steps = []
+        update = 0
+        first_epoch = 1
+        epoch_batches_consumed = 0
+        epoch_data_generator_state = data_generator.get_state()
+    else:
+        update = prior["stage2_global_update"]
+        first_epoch = prior["epoch"]
+        saved_history = json.loads(history_path.read_text())
+        history, steps = saved_history["validation"], saved_history["steps"]
+        if not steps or update != steps[-1]["update"] or update != history[-1]["update"]:
+            raise ValueError("Resume checkpoint must match the latest completed update")
+        if config.max_updates <= update or config.epochs < first_epoch:
+            raise ValueError("Resume requires a larger update budget and enough epochs")
+        budget_fields = {"epochs", "max_updates", "milestone_updates"}
+        if any(value != prior["training_config"][key] for key, value in config.as_metadata().items()
+               if key not in budget_fields) or indices != prior["fixed_validation_indices"]:
+            raise ValueError("Resume must preserve the original training recipe and validation tasks")
+        baseline, snapshot = prior["baseline_validation"], prior["paired_baseline"]
+        best = max(validation_key(record["validation"]) for record in history if record["admissible"])
+        optimizer.load_state_dict(prior["optimizer_state_dict"])
+        source_generator.set_state(prior["source_generator_state"])
+        epoch_data_generator_state = prior["epoch_data_generator_state"]
+        data_generator.set_state(epoch_data_generator_state)
+        epoch_batches_consumed = prior["epoch_batches_consumed"]
+        if pairing_rng is not None:
+            pairing_rng.bit_generator.state = prior["pairing_rng_state"]
+        del prior
+        print(f"stage2 resume update={update} epoch={first_epoch} batches={epoch_batches_consumed}", flush=True)
 
     def save(name, scores, epoch):
         save_checkpoint(
@@ -278,17 +328,29 @@ def train_stage2(config, device):
             source_checkpoint=str(config.prior_checkpoint), training_config=config.as_metadata(),
             stage1_environment_split=split, fixed_validation_indices=indices,
             validation=scores, baseline_validation=baseline, paired_baseline=snapshot,
-            safety_cost_config=replace(SAFETY_COST_CONFIG, curvature_limit=config.curvature_limit).to_dict(),
+            safety_cost_config=safety_config,
             optimizer_state_dict=optimizer.state_dict(), data_generator_state=data_generator.get_state(),
             source_generator_state=source_generator.get_state(),
+            pairing_rng_state=None if pairing_rng is None else pairing_rng.bit_generator.state,
+            epoch_data_generator_state=epoch_data_generator_state,
+            epoch_batches_consumed=epoch_batches_consumed,
         )
 
-    save("stage2_best.pth", baseline, 0)
-    last_evaluation = 0
-    steps = []
-    for epoch in range(1, config.epochs + 1):
+    if resume_checkpoint is None:
+        save("stage2_best.pth", baseline, 0)
+    last_evaluation = update
+    start_update = update
+    resume_batches = epoch_batches_consumed
+    for epoch in range(first_epoch, config.epochs + 1):
         train.epoch_variant = epoch
-        for batch in train_loader:
+        epoch_data_generator_state = data_generator.get_state()
+        batches = iter(train_loader)
+        if epoch == first_epoch and resume_batches:
+            # Recreate the saved epoch's shuffle before skipping consumed batches.
+            batches = islice(batches, resume_batches, None)
+        else:
+            resume_batches = 0
+        for epoch_batches_consumed, batch in enumerate(batches, resume_batches + 1):
             admitted = _admit_stage2_mask_batch(batch)
             if admitted is None or (config.counterfactual_pairing and len(admitted["map"]) < config.batch_size):
                 continue
@@ -324,7 +386,7 @@ def train_stage2(config, device):
                 break
         if update == config.max_updates:
             break
-    if not update:
+    if update == start_update:
         raise RuntimeError("Stage 2 admitted no training contexts")
     if last_evaluation != update:
         scores = validate_stage2(model, validation_loader, device, baseline_snapshot=snapshot, **evaluation_options)
@@ -333,6 +395,5 @@ def train_stage2(config, device):
             save("stage2_best.pth", scores, epoch)
         save("stage2_last.pth", scores, epoch)
         history.append(dict(update=update, epoch=epoch, validation=scores, admissible=admissible))
-    (output / "history.json").write_text(json.dumps({"steps": steps, "validation": history},
-                                                   indent=2, allow_nan=False) + "\n")
+    history_path.write_text(json.dumps({"steps": steps, "validation": history}, indent=2, allow_nan=False) + "\n")
     return history
