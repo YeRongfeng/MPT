@@ -194,6 +194,43 @@ def test_counterfactual_candidates_prefer_safe_then_maximum_clearance(monkeypatc
     assert selected == [0., 1.]
 
 
+def test_hybrid_counterfactual_batch(monkeypatch):
+    batch = {key: value[[0, 1, 0]] for key, value in _batch().items()}
+    model = _model()
+    captured = []
+
+    def sample(maps, start, goal, source, *, return_state):
+        assert return_state and not torch.is_grad_enabled()
+        captured.append(source.clone())
+        return torch.zeros_like(source)
+
+    monkeypatch.setattr(model, "sample_one_step", sample)
+
+    def build(**kwargs):
+        return counterfactual_pair_batch(
+            model, batch, "cpu", sources_per_context=4, source_generator=torch.Generator().manual_seed(71),
+            rng=np.random.default_rng(19), extra_clutter_prob=0., **kwargs,
+        )
+
+    hybrid, sources, hits = build(counterfactual_pairs_per_batch=1)
+    assert sources.shape == (16, model.num_edges, 2)
+    assert captured[0].shape == (4, model.num_edges, 2)
+    assert hits == 1.
+    assert torch.equal(sources[:4], sources[4:8]) and torch.equal(sources[:4], captured[0])
+    assert not torch.equal(sources[8:12], sources[12:])
+    for key, value in hybrid.items():
+        assert value.shape == (4, *batch[key].shape[1:])
+        assert torch.equal(value[[0, 2, 3]], batch[key])
+    changed = hybrid["mask"][0] != hybrid["mask"][1]
+    assert changed.any()
+    assert torch.equal(hybrid["map"][0][:, ~changed], hybrid["map"][1][:, ~changed])
+
+    full, full_sources, _ = build()
+    assert full["map"].shape[0] == 6 and len(captured[1]) == 12
+    assert torch.equal(full_sources.reshape(3, 2, 4, model.num_edges, 2)[:, 0].flatten(0, 1),
+                       torch.cat((sources[:4], sources[8:])))
+
+
 def test_extra_clutter_and_narrow_corridor_fallback_preserve_route():
     batch = _batch()
     endpoints = torch.stack([batch["start_pose"][0, :2], batch["goal_pose"][0, :2]]).numpy()

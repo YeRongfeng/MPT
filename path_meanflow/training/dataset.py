@@ -46,7 +46,8 @@ class ForestDataset(Dataset):
     """Read training demonstrations or endpoint manifests from train/val only."""
 
     def __init__(self, root, split, *, extra_obstacles, p_mask, mask_seed,
-                 target_cache=None, environments=None, with_stability=True, counterfactual_pairing=False):
+                 target_cache=None, environments=None, with_stability=True, counterfactual_pairing=False,
+                 counterfactual_pairs_per_batch=None):
         if split not in ("train", "val"):
             raise ValueError("ForestDataset accepts the development train and val splits")
         self.root = Path(root) / split
@@ -57,6 +58,7 @@ class ForestDataset(Dataset):
         self.with_stability = with_stability
         self.targets = target_cache
         self.counterfactual_pairing = counterfactual_pairing
+        self.counterfactual_pairs_per_batch = counterfactual_pairs_per_batch
         self.representation = BoundaryConstrainedPathRepresentation() if target_cache else None
         self.epoch_variant = 0
         self.mask_epoch = torch.zeros((), dtype=torch.int64).share_memory_()
@@ -111,7 +113,19 @@ class ForestDataset(Dataset):
     def __getitem__(self, index):
         return self.get_item(index, mask_variant=self.epoch_variant)
 
-    def get_item(self, index, *, mask_variant=0, return_mask_metadata=False):
+    def __getitems__(self, indices):
+        pairs = self.counterfactual_pairs_per_batch
+        if pairs is None:
+            return [self[index] for index in indices]
+        # Use the ordinary survey RNG and encoding on the unpaired slots.
+        items = [self.get_item(index, mask_variant=self.epoch_variant,
+                               extra_obstacles="none" if slot < pairs else self.extra_obstacles)
+                 for slot, index in enumerate(indices)]
+        for index, item in zip(indices, items):
+            item["environment"] = self.contexts[index][0]
+        return items
+
+    def get_item(self, index, *, mask_variant=0, return_mask_metadata=False, extra_obstacles=None):
         environment, path_index = self.contexts[index]
         scene = self._scene(environment)
         demonstration = self.targets is not None
@@ -164,7 +178,8 @@ class ForestDataset(Dataset):
             GRID.map_shape, dense, seed, elevation=values[0], base_obstacle_mask=obstacle,
             bounds=GRID.bounds, resolution=GRID.resolution, p_mask=self.p_mask,
             vehicle_radius_m=SAFETY.vehicle_radius_meters, endpoint_corridor_m=SAFETY.endpoint_mask_corridor_meters,
-            require_trajectory_clear=demonstration, extra_obstacles=self.extra_obstacles,
+            require_trajectory_clear=demonstration,
+            extra_obstacles=self.extra_obstacles if extra_obstacles is None else extra_obstacles,
             start_pose=local[0].numpy(), goal_pose=local[1].numpy(),
             configuration_support=support, additional_required_paths=required_paths, return_metadata=True,
         )

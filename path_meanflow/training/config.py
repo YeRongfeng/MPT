@@ -70,6 +70,7 @@ class Stage2Config(TrainingConfig):
     curvature_softplus_beta: float | None = None
     curvature_num_points: int | None = None
     counterfactual_pairing: bool = False
+    counterfactual_pairs_per_batch: int | None = None
     counterfactual_extra_clutter_prob: float = 0.5
     allow_stage2_warmstart: bool = False
     milestone_updates: tuple[int, ...] = ()
@@ -152,6 +153,10 @@ def load_training_config(path, stage, overrides=None):
             continue
         if type(count) is not int or count <= 0:
             raise ValueError(f"{name} must be a positive integer")
+    if stage == "stage2" and config.counterfactual_pairing:
+        pairs = config.counterfactual_pairs_per_batch
+        if pairs is not None and (type(pairs) is not int or not 1 <= pairs <= config.batch_size):
+            raise ValueError("counterfactual_pairs_per_batch must be between 1 and batch_size")
     if type(config.num_workers) is not int or config.num_workers < 0:
         raise ValueError("num_workers must be a nonnegative integer")
     if not math.isfinite(config.learning_rate) or config.learning_rate <= 0 or not 0 <= config.p_mask <= 1:

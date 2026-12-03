@@ -160,22 +160,24 @@ def _admit_stage2_mask_batch(batch):
 
 @torch.no_grad()
 def counterfactual_pair_batch(model, batch, device, *, sources_per_context, source_generator, rng,
-                              extra_clutter_prob):
-    """Interleave clean and obstructed contexts with identical Gaussian sources."""
+                              extra_clutter_prob, counterfactual_pairs_per_batch=None):
+    """Interleave the paired prefix and append ordinary contexts unchanged."""
     contexts = len(batch["map"])
+    pairs = contexts if counterfactual_pairs_per_batch is None else counterfactual_pairs_per_batch
     repeats = sources_per_context
     source = torch.randn(contexts, repeats, model.num_edges, 2, device=device, generator=source_generator)
     start, goal = normalize_poses(
-        batch["start_pose"].repeat_interleave(repeats, dim=0),
-        batch["goal_pose"].repeat_interleave(repeats, dim=0), model.coordinate_scale, device,
+        batch["start_pose"][:pairs].repeat_interleave(repeats, dim=0),
+        batch["goal_pose"][:pairs].repeat_interleave(repeats, dim=0), model.coordinate_scale, device,
     )
-    maps = batch["map"].to(device).repeat_interleave(repeats, dim=0)
-    state = model.sample_one_step(maps, start, goal, source.flatten(0, 1), return_state=True)
+    maps = batch["map"][:pairs].to(device).repeat_interleave(repeats, dim=0)
+    state = model.sample_one_step(maps, start, goal, source[:pairs].flatten(0, 1), return_state=True)
     paths = model.evaluate_trajectory_state(state, start, goal)["position"]
-    paths = paths.unflatten(0, (contexts, repeats)).cpu().numpy()
+    paths = paths.unflatten(0, (pairs, repeats)).cpu().numpy()
     grid = CANONICAL_MAP_CONFIG
-    signed_masks = build_signed_mask_distance_map(batch["mask"], grid.cost_map_info()).numpy()
-    paired = {key: batch[key].repeat_interleave(2, dim=0) for key in (
+    signed_masks = build_signed_mask_distance_map(batch["mask"][:pairs], grid.cost_map_info()).numpy()
+    order = torch.cat((torch.arange(pairs).repeat_interleave(2), torch.arange(pairs, contexts)))
+    paired = {key: batch[key][order] for key in (
         "map", "mask", "start_pose", "goal_pose", "physical_start_pose", "physical_goal_pose", "cost_map",
     )}
     hits = 0
@@ -185,28 +187,32 @@ def counterfactual_pair_batch(model, batch, device, *, sources_per_context, sour
             cells, inside = polyline_cells(path, grid.map_shape, grid.bounds, grid.resolution)
             clearance.append(float(signed_masks[index][cells].min()) if inside else -float("inf"))
         safe = [candidate for candidate, minimum in enumerate(clearance) if minimum > 0.0]
-        chosen = rng.choice(safe) if safe else max(range(repeats), key=clearance.__getitem__)
+        chosen = (rng.choice(safe) if safe and pairs == contexts
+                  else max(range(repeats), key=clearance.__getitem__))
         encoded, mask, placed = counterfactual_observation(
             batch, index, candidates[chosen], rng, extra_clutter_prob,
         )
         paired["map"][2 * index + 1] = encoded
         paired["mask"][2 * index + 1] = mask
         hits += placed
-    return paired, source.repeat_interleave(2, dim=0).flatten(0, 1), hits / contexts
+    return paired, source[order.to(device)].flatten(0, 1), hits / pairs
 
 
 def stage2_step(model, batch, optimizer, device, *, sources_per_context, source_generator, curvature_limit,
                 grad_clip_norm=1.0, curvature_safe_limit=None, curvature_softplus_beta=None,
-                curvature_num_points=None, counterfactual_rng=None, counterfactual_extra_clutter_prob=0.5):
+                curvature_num_points=None, counterfactual_rng=None, counterfactual_extra_clutter_prob=0.5,
+                counterfactual_pairs_per_batch=None):
     """Optimize the deployed one-step endpoint using full-parameter F/S/K gradients."""
     model.eval()
     optimizer.zero_grad(set_to_none=True)
     source = None
     pairing_metrics = {}
     if counterfactual_rng is not None:
+        pairs = len(batch["map"]) if counterfactual_pairs_per_batch is None else counterfactual_pairs_per_batch
         batch, source, placed_ratio = counterfactual_pair_batch(
             model, batch, device, sources_per_context=sources_per_context, source_generator=source_generator,
             rng=counterfactual_rng, extra_clutter_prob=counterfactual_extra_clutter_prob,
+            counterfactual_pairs_per_batch=counterfactual_pairs_per_batch,
         )
         pairing_metrics["cf_placed_ratio"] = placed_ratio
     output = stage2_forward(
@@ -221,7 +227,8 @@ def stage2_step(model, batch, optimizer, device, *, sources_per_context, source_
     metrics = combine_parameter_gradients(model, output, device)
     if counterfactual_rng is not None:
         for label, component in OBJECTIVES:
-            means = output["components"][component].detach().reshape(-1, 2, sources_per_context).mean(dim=(0, 2))
+            values = output["components"][component].detach()[:2 * pairs * sources_per_context]
+            means = values.reshape(pairs, 2, sources_per_context).mean(dim=(0, 2))
             pairing_metrics[f"base_L_{label}"], pairing_metrics[f"cf_L_{label}"] = means.tolist()
     norm = torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip_norm, error_if_nonfinite=True)
     optimizer.step()
@@ -269,9 +276,12 @@ def train_stage2(config, device, *, resume_checkpoint=None):
     if not split.get("train") or not split.get("validation"):
         raise ValueError("Stage 1 checkpoint must record the training and validation environments")
     settings = dict(p_mask=config.p_mask, mask_seed=config.mask_seed)
+    pairs = config.counterfactual_pairs_per_batch if config.counterfactual_pairing else None
+    hybrid = pairs is not None and pairs < config.batch_size
     train = ForestDataset(config.dataset.root, config.dataset.train_split, environments=split["train"],
-                          extra_obstacles="none" if config.counterfactual_pairing else config.extra_obstacles,
-                          counterfactual_pairing=config.counterfactual_pairing, **settings)
+                          extra_obstacles="none" if config.counterfactual_pairing and not hybrid else config.extra_obstacles,
+                          counterfactual_pairing=config.counterfactual_pairing,
+                          counterfactual_pairs_per_batch=pairs if hybrid else None, **settings)
     validation = ForestDataset(config.dataset.root, config.dataset.validation_split,
                                environments=split["validation"], **settings,
                                extra_obstacles="corridor_dynamic" if config.counterfactual_pairing else config.extra_obstacles)
@@ -309,7 +319,7 @@ def train_stage2(config, device, *, resume_checkpoint=None):
             raise ValueError("Resume requires a larger update budget and enough epochs")
         budget_fields = {"epochs", "max_updates", "milestone_updates", "optimizer_milestone_updates",
                          "output", "resume_checkpoint"}
-        if any(value != prior["training_config"][key] for key, value in config.as_metadata().items()
+        if any(value != prior["training_config"].get(key) for key, value in config.as_metadata().items()
                if key not in budget_fields) or indices != prior["fixed_validation_indices"]:
             raise ValueError("Resume must preserve the original training recipe and validation tasks")
         baseline, snapshot = prior["baseline_validation"], prior["paired_baseline"]
@@ -372,6 +382,8 @@ def train_stage2(config, device, *, resume_checkpoint=None):
             admitted = _admit_stage2_mask_batch(batch)
             if admitted is None or (config.counterfactual_pairing and len(admitted["map"]) < config.batch_size):
                 continue
+            if hybrid and len(set(admitted["environment"])) != config.batch_size:
+                continue
             metrics = stage2_step(
                 model, admitted, optimizer, device, sources_per_context=config.sources_per_context,
                 source_generator=source_generator, curvature_limit=config.curvature_limit,
@@ -379,6 +391,7 @@ def train_stage2(config, device, *, resume_checkpoint=None):
                 curvature_safe_limit=config.curvature_safe_limit, curvature_softplus_beta=config.curvature_softplus_beta,
                 curvature_num_points=config.curvature_num_points, counterfactual_rng=pairing_rng,
                 counterfactual_extra_clutter_prob=config.counterfactual_extra_clutter_prob,
+                counterfactual_pairs_per_batch=pairs,
             )
             update += 1
             entry = dict(update=update, attempted=len(batch["map"]), admitted=len(admitted["map"]), **metrics)
