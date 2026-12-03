@@ -20,6 +20,8 @@ from baselines.common import (
     summarize_records,
     timed,
 )
+from baselines.neural_baselines import CHECKPOINT_DIR as NEURAL_CHECKPOINT_DIR
+from baselines.neural_baselines import METHODS as NEURAL_METHODS
 
 
 def _path_ids(env_dir: Path, limit: int) -> List[int]:
@@ -71,6 +73,16 @@ def _evaluation_payload(
     expected_task_count,
     complete,
 ) -> Dict[str, Any]:
+    neural_options = {}
+    if args.method in NEURAL_METHODS:
+        _, default_checkpoint, nfe = NEURAL_METHODS[args.method]
+        neural_options = {
+            "planner_checkpoint": str(args.checkpoint or NEURAL_CHECKPOINT_DIR / default_checkpoint),
+            "device": args.device or ("cuda" if torch.cuda.is_available() else "cpu"),
+            "num_candidates": args.num_candidates,
+            "nfe": nfe,
+            "guidance_step": args.guidance_step,
+        }
     return {
         "method": args.method,
         "scoring_protocol": ("table_iii_physical_and_visible_v1" if args.mask_mode in OBSERVATION_MODES
@@ -91,6 +103,7 @@ def _evaluation_payload(
         "complete": bool(complete),
         "summary": summarize_records(records),
         "records": records,
+        **neural_options,
     }
 
 
@@ -115,6 +128,10 @@ def _resume_records(path: Path, expected: Dict[str, Any]) -> List[Dict[str, Any]
         "p_mask",
         "mask_seed",
         "planner_checkpoint",
+        "device",
+        "num_candidates",
+        "nfe",
+        "guidance_step",
         "stability_map_root",
         "environment_selection",
         "environments",
@@ -135,6 +152,13 @@ def _resume_records(path: Path, expected: Dict[str, Any]) -> List[Dict[str, Any]
 
 def _plan_one(method: str, task, args) -> Dict[str, Any]:
     device = getattr(args, "device", None)
+    if method in NEURAL_METHODS:
+        from baselines.neural_baselines import plan_neural_baseline
+
+        return plan_neural_baseline(
+            task, method=method, source_seed=args.mask_seed, device=device,
+            checkpoint=args.checkpoint, count=args.num_candidates, eta=args.guidance_step,
+        )
     if method in {"path_meanflow_stage1", "path_meanflow_stage2", "path_meanflow_gate16"}:
         from baselines.path_meanflow import plan_path_meanflow
 
@@ -212,7 +236,7 @@ def score_plan(method, task, planned, elapsed, mask_mode) -> Dict[str, Any]:
         "query_time_ms": query_ms,
     }
     for field in ("raw_query_time_ms", "smooth_time_ms", "postprocess_status",
-                  "gate_passed_count", "process_wall_ms"):
+                  "gate_passed_count", "process_wall_ms", "nfe", "num_candidates"):
         if field in planned:
             record[field] = planned[field]
     if mask_mode in OBSERVATION_MODES:
@@ -250,6 +274,13 @@ def run_method(args, *, progress_output: Optional[Path] = None) -> Dict[str, Any
         args.mask_mode not in OBSERVATION_MODES
     ):
         raise ValueError(f"{args.method} requires a canonical observation mode")
+    if args.method in NEURAL_METHODS:
+        if args.mask_mode not in OBSERVATION_MODES or args.split != "val":
+            raise ValueError("Controlled neural baselines require canonical development val observations")
+        if args.method == "spline_ddim_guidance" and not (
+            args.guidance_step is not None and 0 <= args.guidance_step < float("inf")
+        ):
+            raise ValueError("DDIM requires a finite, nonnegative --guidance-step")
     split_dir = Path(args.dataFolder) / args.split
     available_environments = discover_environments(split_dir)
     environment_selection: Dict[str, Any] = {"source": "directory"}
@@ -431,11 +462,14 @@ def main() -> None:
             "path_meanflow_stage1",
             "path_meanflow_stage2",
             "path_meanflow_gate16",
+            *NEURAL_METHODS,
         ],
         required=True,
     )
     parser.add_argument("--checkpoint", default=None)
     parser.add_argument("--device", choices=["cpu", "cuda"], default=None)
+    parser.add_argument("--num-candidates", type=int, choices=[1, 16], default=1)
+    parser.add_argument("--guidance-step", type=float, default=None)
     parser.add_argument("--task-manifest", type=Path)
     parser.add_argument("--dataFolder", default="data/datasets/forest_20m_pcseg")
     parser.add_argument("--split", default="val")
