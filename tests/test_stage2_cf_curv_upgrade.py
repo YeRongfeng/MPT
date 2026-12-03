@@ -2,6 +2,7 @@ from dataclasses import replace
 import json
 
 import numpy as np
+import pytest
 import torch
 from scipy.interpolate import BSpline
 from scipy.ndimage import label
@@ -215,7 +216,8 @@ def test_extra_clutter_and_narrow_corridor_fallback_preserve_route():
     assert fallback.numpy()[cells].all()
 
 
-def test_stage2_resume_replays_data_and_pairing_streams(tmp_path, monkeypatch):
+@pytest.mark.parametrize("separate_output", [False, True], ids=["same-run", "separate-run"])
+def test_stage2_resume_replays_data_and_pairing_streams(tmp_path, monkeypatch, separate_output):
     class TinyDataset:
         contexts = [("env", i) for i in range(8)]
         epoch_variant = 0
@@ -238,13 +240,14 @@ def test_stage2_resume_replays_data_and_pairing_streams(tmp_path, monkeypatch):
     def step(model, batch, optimizer, device, *, source_generator, counterfactual_rng, **kwargs):
         noise = torch.rand(batch["map"].shape, generator=source_generator)
         clutter = counterfactual_rng.random()
+        optimizer.param_groups[0]["momentum"] = 0.9
         optimizer.zero_grad()
         model(batch["map"] + noise).mean().mul(clutter).backward()
         optimizer.step()
         return dict(sampled=batch["map"].flatten().tolist(), noise=noise.flatten().tolist(), clutter=clutter)
 
     def validate(model, *args, return_snapshot=False, baseline_snapshot=None, **kwargs):
-        scores = dict(task_cost=model.weight.item(), safe_at_1=0., strict_valid_rate=0.)
+        scores = dict(task_cost=2. - model.weight.item(), safe_at_1=0., strict_valid_rate=0.)
         if return_snapshot:
             return scores, {"baseline": model.weight.item()}
         assert baseline_snapshot == {"baseline": 1.}
@@ -266,16 +269,34 @@ def test_stage2_resume_replays_data_and_pairing_streams(tmp_path, monkeypatch):
         max_updates=5, eval_every_updates=1, milestone_updates=(2, 5),
     ))
     train_stage2(config, "cpu")
-    resumed = replace(config, output=tmp_path / "resumed")
-    train_stage2(replace(resumed, max_updates=2), "cpu")
-    train_stage2(resumed, "cpu", resume_checkpoint=resumed.output / "u2.pth")
+    pilot = replace(config, output=tmp_path / "pilot", max_updates=2)
+    train_stage2(pilot, "cpu")
+    source = pilot.output / "u2.pth"
+    if separate_output:
+        pilot_artifacts = {path: path.read_bytes() for path in pilot.output.iterdir()}
+        recipe = "configs/train/stage2_forest_cf_curv_pilot_r2.yaml"
+        resumed = load_training_config(recipe, "stage2", dict(
+            prior_checkpoint=str(prior), resume_checkpoint=str(source), output=str(tmp_path / "resumed"),
+            validation_contexts=1, max_updates=5, eval_every_updates=1, milestone_updates=(4, 5),
+            optimizer_milestone_updates=(5,),
+        ))
+        train_stage2(resumed, "cpu")
+        assert {path: path.read_bytes() for path in pilot.output.iterdir()} == pilot_artifacts
+        assert (pilot.output / "stage2_best.pth").read_bytes() == (resumed.output / "stage2_best.pth").read_bytes()
+        assert "optimizer_state_dict" not in load_checkpoint(resumed.output / "u4.pth")
+    else:
+        resumed = replace(config, output=pilot.output)
+        train_stage2(resumed, "cpu", resume_checkpoint=source)
 
     full_history, resumed_history = [json.loads((run.output / "history.json").read_text())
                                      for run in (config, resumed)]
     assert full_history == resumed_history
     full, continued = [load_checkpoint(run.output / "u5.pth") for run in (config, resumed)]
     assert full["stage2_global_update"] == continued["stage2_global_update"] == 5
-    assert full["optimizer_state_dict"] == continued["optimizer_state_dict"]
-    for name in ("data_generator_state", "source_generator_state"):
+    torch.testing.assert_close(full["optimizer_state_dict"], continued["optimizer_state_dict"], rtol=0, atol=0)
+    for name in ("baseline_validation", "paired_baseline", "fixed_validation_indices", "stage1_environment_split",
+                 "pairing_rng_state", "epoch", "epoch_batches_consumed"):
+        assert full[name] == continued[name]
+    for name in ("data_generator_state", "source_generator_state", "epoch_data_generator_state"):
         assert torch.equal(full[name], continued[name])
     torch.testing.assert_close(full["model_state_dict"], continued["model_state_dict"], rtol=0, atol=0)

@@ -17,7 +17,7 @@ def main(argv=None):
         if stage == "stage2":
             command.add_argument("--max-updates", type=int)
             command.add_argument("--prior-checkpoint")
-            command.add_argument("--resume-checkpoint", help="Continue the latest snapshot in the same Stage 2 run")
+            command.add_argument("--resume-checkpoint", help="Continue the latest snapshot from a Stage 2 run")
             command.add_argument("--validation-contexts", type=int)
             command.add_argument("--validation-sources", type=int)
 
@@ -45,7 +45,7 @@ def main(argv=None):
 
         stage = args.command.removeprefix("train-")
         overrides = {name: value for name, value in vars(args).items()
-                     if name not in ("command", "config", "resume_checkpoint") and value is not None}
+                     if name not in ("command", "config") and value is not None}
         config = load_training_config(args.config, stage, overrides)
         torch.set_num_threads(1)
         torch.manual_seed(config.seed)
@@ -57,4 +57,4 @@ def main(argv=None):
         else:
             from .training.stage2_mgda import train_stage2
 
-            train_stage2(config, device, resume_checkpoint=args.resume_checkpoint)
+            train_stage2(config, device)

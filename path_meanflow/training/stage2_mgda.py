@@ -230,9 +230,9 @@ def stage2_step(model, batch, optimizer, device, *, sources_per_context, source_
 
 def train_stage2(config, device, *, resume_checkpoint=None):
     from dataclasses import replace
-    from itertools import islice
     import json
     from pathlib import Path
+    from shutil import copyfile
     import numpy as np
 
     from torch.utils.data import DataLoader, Subset
@@ -243,16 +243,17 @@ def train_stage2(config, device, *, resume_checkpoint=None):
     output = config.output
     output.mkdir(parents=True, exist_ok=True)
     history_path = output / "history.json"
+    resume_checkpoint = resume_checkpoint if resume_checkpoint is not None else config.resume_checkpoint
+    source_run = None if resume_checkpoint is None else Path(resume_checkpoint).resolve().parent
+    new_output = source_run != output.resolve()
+    if new_output and (any(output.glob("stage2_*.pth")) or any(
+        (output / f"u{update}.pth").exists() for update in config.milestone_updates
+    )):
+        raise FileExistsError(f"Stage 2 output already contains checkpoints: {output}")
     if resume_checkpoint is None:
-        if any(output.glob("stage2_*.pth")) or any((output / f"u{update}.pth").exists()
-                                                  for update in config.milestone_updates):
-            raise FileExistsError(f"Stage 2 output already contains checkpoints: {output}")
         prior = load_checkpoint(config.prior_checkpoint)
         accepted_stages = ("stage1", "stage2") if config.allow_stage2_warmstart else ("stage1",)
     else:
-        resume_checkpoint = Path(resume_checkpoint)
-        if resume_checkpoint.resolve().parent != output.resolve():
-            raise ValueError("Resume from the completed Stage 2 run's output directory")
         prior = load_checkpoint(resume_checkpoint)
         accepted_stages = ("stage2",)
     if (prior.get("stage") not in accepted_stages or prior.get("canonicalization_semantics") != CANONICALIZATION_SEMANTICS
@@ -296,24 +297,29 @@ def train_stage2(config, device, *, resume_checkpoint=None):
         first_epoch = 1
         epoch_batches_consumed = 0
         epoch_data_generator_state = data_generator.get_state()
+        saved_data_generator_state = None
     else:
         update = prior["stage2_global_update"]
         first_epoch = prior["epoch"]
-        saved_history = json.loads(history_path.read_text())
+        saved_history = json.loads((source_run / history_path.name).read_text())
         history, steps = saved_history["validation"], saved_history["steps"]
         if not steps or update != steps[-1]["update"] or update != history[-1]["update"]:
             raise ValueError("Resume checkpoint must match the latest completed update")
         if config.max_updates <= update or config.epochs < first_epoch:
             raise ValueError("Resume requires a larger update budget and enough epochs")
-        budget_fields = {"epochs", "max_updates", "milestone_updates"}
+        budget_fields = {"epochs", "max_updates", "milestone_updates", "optimizer_milestone_updates",
+                         "output", "resume_checkpoint"}
         if any(value != prior["training_config"][key] for key, value in config.as_metadata().items()
                if key not in budget_fields) or indices != prior["fixed_validation_indices"]:
             raise ValueError("Resume must preserve the original training recipe and validation tasks")
         baseline, snapshot = prior["baseline_validation"], prior["paired_baseline"]
         best = max(validation_key(record["validation"]) for record in history if record["admissible"])
+        if "optimizer_state_dict" not in prior:
+            raise ValueError("Resume requires a checkpoint with optimizer state")
         optimizer.load_state_dict(prior["optimizer_state_dict"])
         source_generator.set_state(prior["source_generator_state"])
         epoch_data_generator_state = prior["epoch_data_generator_state"]
+        saved_data_generator_state = prior["data_generator_state"]
         data_generator.set_state(epoch_data_generator_state)
         epoch_batches_consumed = prior["epoch_batches_consumed"]
         if pairing_rng is not None:
@@ -321,7 +327,8 @@ def train_stage2(config, device, *, resume_checkpoint=None):
         del prior
         print(f"stage2 resume update={update} epoch={first_epoch} batches={epoch_batches_consumed}", flush=True)
 
-    def save(name, scores, epoch):
+    def save(name, scores, epoch, *, save_optimizer=True):
+        optimizer_state = {"optimizer_state_dict": optimizer.state_dict()} if save_optimizer else {}
         save_checkpoint(
             output / name, model, model_args, stage="stage2", epoch=epoch, stage2_global_update=update,
             observation=config.observation, extra_obstacles=config.extra_obstacles,
@@ -329,15 +336,23 @@ def train_stage2(config, device, *, resume_checkpoint=None):
             stage1_environment_split=split, fixed_validation_indices=indices,
             validation=scores, baseline_validation=baseline, paired_baseline=snapshot,
             safety_cost_config=safety_config,
-            optimizer_state_dict=optimizer.state_dict(), data_generator_state=data_generator.get_state(),
+            data_generator_state=data_generator.get_state(),
             source_generator_state=source_generator.get_state(),
             pairing_rng_state=None if pairing_rng is None else pairing_rng.bit_generator.state,
             epoch_data_generator_state=epoch_data_generator_state,
             epoch_batches_consumed=epoch_batches_consumed,
+            **optimizer_state,
         )
+
+    def save_history():
+        temporary = history_path.with_suffix(".tmp")
+        temporary.write_text(json.dumps({"steps": steps, "validation": history}, indent=2, allow_nan=False) + "\n")
+        temporary.replace(history_path)
 
     if resume_checkpoint is None:
         save("stage2_best.pth", baseline, 0)
+    elif new_output:
+        copyfile(source_run / "stage2_best.pth", output / "stage2_best.pth")
     last_evaluation = update
     start_update = update
     resume_batches = epoch_batches_consumed
@@ -347,7 +362,10 @@ def train_stage2(config, device, *, resume_checkpoint=None):
         batches = iter(train_loader)
         if epoch == first_epoch and resume_batches:
             # Recreate the saved epoch's shuffle before skipping consumed batches.
-            batches = islice(batches, resume_batches, None)
+            for _ in range(resume_batches):
+                next(batches)
+            if not torch.equal(data_generator.get_state(), saved_data_generator_state):
+                raise ValueError("Replayed Stage 2 data generator differs from the checkpoint")
         else:
             resume_batches = 0
         for epoch_batches_consumed, batch in enumerate(batches, resume_batches + 1):
@@ -377,9 +395,13 @@ def train_stage2(config, device, *, resume_checkpoint=None):
                     save("stage2_best.pth", scores, epoch)
                 save("stage2_last.pth", scores, epoch)
                 if milestone:
-                    save(f"u{update}.pth", scores, epoch)
+                    save(f"u{update}.pth", scores, epoch,
+                         save_optimizer=(config.optimizer_milestone_updates is None
+                                         or update in config.optimizer_milestone_updates))
                 record = dict(update=update, epoch=epoch, validation=scores, admissible=admissible)
                 history.append(record)
+                if resume_checkpoint is not None:
+                    save_history()
                 print("stage2 " + json.dumps(record, allow_nan=False), flush=True)
                 last_evaluation = update
             if update == config.max_updates:
@@ -395,5 +417,5 @@ def train_stage2(config, device, *, resume_checkpoint=None):
             save("stage2_best.pth", scores, epoch)
         save("stage2_last.pth", scores, epoch)
         history.append(dict(update=update, epoch=epoch, validation=scores, admissible=admissible))
-    history_path.write_text(json.dumps({"steps": steps, "validation": history}, indent=2, allow_nan=False) + "\n")
+    save_history()
     return history

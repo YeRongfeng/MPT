@@ -37,6 +37,12 @@ class TrainingConfig:
         values["output"] = str(self.output)
         if "prior_checkpoint" in values:
             values["prior_checkpoint"] = str(values["prior_checkpoint"])
+        if values.get("resume_checkpoint") is None:
+            values.pop("resume_checkpoint", None)
+        else:
+            values["resume_checkpoint"] = str(values["resume_checkpoint"])
+        if values.get("optimizer_milestone_updates") is None:
+            values.pop("optimizer_milestone_updates", None)
         return values
 
 
@@ -50,6 +56,7 @@ class Stage1Config(TrainingConfig):
 @dataclass(frozen=True)
 class Stage2Config(TrainingConfig):
     prior_checkpoint: Path | None = None
+    resume_checkpoint: Path | None = None
     mgda_normalize: bool = True
     curvature_limit: float = 1.6
     max_updates: int = 10_000
@@ -66,6 +73,7 @@ class Stage2Config(TrainingConfig):
     counterfactual_extra_clutter_prob: float = 0.5
     allow_stage2_warmstart: bool = False
     milestone_updates: tuple[int, ...] = ()
+    optimizer_milestone_updates: tuple[int, ...] | None = None
 
 
 def read_yaml(path):
@@ -92,10 +100,11 @@ def load_training_config(path, stage, overrides=None):
         raise ValueError("Expected a forest development train/val dataset")
     values["dataset"] = DatasetConfig(**dataset)
     values.update(overrides or {})
-    if "milestone_updates" in values:
-        values["milestone_updates"] = tuple(values["milestone_updates"])
-    for name in ("output", "prior_checkpoint"):
-        if name in values:
+    for name in ("milestone_updates", "optimizer_milestone_updates"):
+        if values.get(name) is not None:
+            values[name] = tuple(values[name])
+    for name in ("output", "prior_checkpoint", "resume_checkpoint"):
+        if values.get(name) is not None:
             values[name] = Path(values[name])
     kind = {"stage1": Stage1Config, "stage2": Stage2Config}[stage]
     unknown = set(values) - {field.name for field in fields(kind)}
@@ -131,6 +140,10 @@ def load_training_config(path, stage, overrides=None):
             raise ValueError("counterfactual_extra_clutter_prob must be in [0, 1]")
         if any(type(update) is not int or update <= 0 for update in config.milestone_updates):
             raise ValueError("milestone_updates must contain positive integers")
+        if config.optimizer_milestone_updates is not None and any(
+            update not in config.milestone_updates for update in config.optimizer_milestone_updates
+        ):
+            raise ValueError("optimizer_milestone_updates must be listed in milestone_updates")
         if not 0 <= config.max_regression_rate <= 1:
             raise ValueError("Stage 2 max_regression_rate must be in [0, 1]")
     for name in counts:
