@@ -1,7 +1,9 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
+#include <deque>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <memory>
 #include <sstream>
@@ -53,7 +55,26 @@ static bool load_occupancy(const std::string& path, nav_msgs::OccupancyGrid::Ptr
   return static_cast<bool>(in);
 }
 
+static int connect_dubins(char** args) {
+  double start[] = {std::stod(args[2]), std::stod(args[3]), std::stod(args[4])};
+  double goal[] = {std::stod(args[5]), std::stod(args[6]), std::stod(args[7])};
+  HybridAStar::DubinsPath path;
+  const double radius = std::stod(args[8]);
+  if (HybridAStar::dubins_init(start, goal, radius, &path) != 0) return 1;
+  const double length = HybridAStar::dubins_path_length(&path);
+  const int intervals = std::max(1, static_cast<int>(std::ceil(length / 0.025)));
+  std::cout << std::setprecision(15);
+  for (int i = 0; i < intervals; ++i) {
+    double pose[3];
+    HybridAStar::dubins_path_sample(&path, i * length / intervals, pose);
+    std::cout << pose[0] << ' ' << pose[1] << ' ' << pose[2] << '\n';
+  }
+  std::cout << goal[0] << ' ' << goal[1] << ' ' << goal[2] << '\n';
+  return 0;
+}
+
 int main(int argc, char** argv) {
+  if (argc == 9 && std::string(argv[1]) == "--dubins") return connect_dubins(argv);
   if (argc < 9) {
     std::cerr << "usage: t_hybrid_plan occupancy.txt terrain.txt sx sy st gx gy gt\n";
     return 2;
@@ -111,6 +132,7 @@ int main(int argc, char** argv) {
             << " trav=" << configurationSpace.isTraversable(&nStart) << "\n";
 
   const auto t0 = std::chrono::steady_clock::now();
+  std::deque<Node3D> path_nodes;
   Node3D* solution = Algorithm::hybridAStar(
       nStart,
       nGoal,
@@ -120,7 +142,8 @@ int main(int argc, char** argv) {
       height,
       configurationSpace,
       dubinsLookup,
-      visualization);
+      visualization,
+      path_nodes);
   const auto t1 = std::chrono::steady_clock::now();
   const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
 
@@ -134,10 +157,16 @@ int main(int argc, char** argv) {
 
   std::vector<Node3D> path;
   const Node3D* node = solution;
-  int guard = 0;
-  while (node != nullptr && guard++ < 200000) {
+  while (node != nullptr && path.size() <= path_nodes.size()) {
     path.push_back(*node);
     node = node->getPred();
+  }
+  if (node != nullptr || path.size() < 2) {
+    std::cout << "found 0\n";
+    std::cerr << "planning_time_ms=" << ms << " failure=invalid_predecessor_chain\n";
+    delete[] nodes3D;
+    delete[] nodes2D;
+    return 1;
   }
   std::reverse(path.begin(), path.end());
 

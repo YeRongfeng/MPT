@@ -29,6 +29,26 @@ scripts/run_uneven_frozen_validation.sh full
 统一 hard checker 位于两者之外。Found=false 的快速起点拒绝会单独影响全部任务平均，
 因此报告中还提供只对 Found=true 样本统计的规划时间。
 
+## 20 m PCSEG 森林适配
+
+`uneven_planner` 支持 `static_partial` 和 `dynamic_partial`。
+`uneven_planner_full` 使用 `full_observation` 提供完整信息参考。
+三种模式共用配置空间掩码，采样 PCD 时在未知、不可用和可见障碍位置省略点。
+原生 `UnevenMap` 把离最近点超过 0.036 m 的单元写入不可通行层。
+PCD 的水平间距为 0.05 m。可见表面的高程沿用物理坐标。
+
+在已按 MPT 配置好 `baselines/uneven_planner_ws` 的机器上，从仓库根目录更新一次原生构建。
+补丁扩展 PCSEG 模式的 PCD 高程裁剪范围，旧入口沿用原有高程区间。
+
+```bash
+git apply baselines/uneven_ros/observed_height_range.patch
+source /opt/ros/noetic/setup.bash
+(cd baselines/uneven_planner_ws && catkin_make --pkg uneven_map uneven_baseline_cli -j2)
+```
+
+`setup_time_ms` 包含 PCD 生成、写入及原生 `map_setup_s`。
+`query_time_ms` 使用原生 `planner_compute_s`，分别保存进程墙钟时间和 1,001 点解析曲率。
+
 ## 2026-08-29 输入链路审计
 
 旧适配器预先创建了零字节 `.map` 文件，而上游只检查文件能否打开，导致跳过 PCD

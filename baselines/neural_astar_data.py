@@ -13,7 +13,8 @@ from typing import List, Sequence, Tuple
 
 import numpy as np
 
-from baselines.common import PlanningTask, grid_to_world, world_to_grid
+from baselines.common import PlanningTask, grid_to_world, observe_grid, world_to_grid
+from path_meanflow.perception.raster_inputs import erode_mask_for_vehicle
 
 
 # This is the action order used by planning_experiment.utils.mechanism.Moore.
@@ -52,6 +53,17 @@ def task_to_maps(task: PlanningTask) -> Tuple[np.ndarray, np.ndarray, np.ndarray
     if occupancy[start] or occupancy[goal]:
         raise ValueError(f"start/goal must be traversable: start={start}, goal={goal}")
     return maze, _one_hot(occupancy.shape, start), _one_hot(occupancy.shape, goal)
+
+
+def pcseg_training_mask(elevation, normals, pcseg, valid, start, goal, *,
+                        seed, bounds, resolution, p_mask, radius):
+    """Sample the shared static UAV observation for an official training grid."""
+    valid = np.isfinite(elevation) & np.isfinite(normals).all(axis=-1) & valid
+    _, _, free, _, _, _ = observe_grid(
+        elevation, normals, valid, np.asarray(pcseg) > 0.5, start, goal,
+        mode="static_partial", seed=seed, bounds=bounds, resolution=resolution, p_mask=p_mask,
+    )
+    return erode_mask_for_vehicle(free, vehicle_radius_meters=radius, resolution=resolution)
 
 
 def moore_labels(

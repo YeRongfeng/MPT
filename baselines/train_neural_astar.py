@@ -13,6 +13,7 @@ import argparse
 import json
 import pickle
 import random
+import tempfile
 import time
 from collections import defaultdict
 from pathlib import Path
@@ -21,7 +22,7 @@ from typing import Dict, Iterable, List, Sequence
 import numpy as np
 import torch
 import torch.nn.functional as F
-from torch.utils.data import DataLoader, Dataset
+from torch.utils.data import DataLoader, Dataset, default_collate
 
 from baselines.common import world_to_grid
 from baselines.neural_astar import (
@@ -30,7 +31,7 @@ from baselines.neural_astar import (
     forward_official_model,
     prepare_official_runtime,
 )
-from baselines.neural_astar_data import moore_labels
+from baselines.neural_astar_data import moore_labels, pcseg_training_mask
 from path_meanflow.perception.raster_inputs import erode_mask_for_vehicle, normalize_mask
 from path_meanflow.config import MAP_CONFIG, MAP_RESOLUTION, SAFETY_COST_CONFIG
 from path_meanflow.perception.uav_survey import generate_survey_mask
@@ -39,6 +40,7 @@ from path_meanflow.perception.uav_survey import generate_survey_mask
 DEFAULT_DATASET_ROOT = Path("data/stage1_combined")
 DEFAULT_SEED = 20260821
 OFFICIAL_TRAIN_TMAX = 0.25
+MASK_SEED_SCHEDULE = "base_mask_seed + epoch + item * 1_000_003"
 
 
 def _domain(environment: str) -> str:
@@ -201,6 +203,10 @@ class MPTNeuralAstarDataset(Dataset):
                 if "mask" in payload
                 else np.ones(tensor.shape[:2], dtype=np.float32)
             ),
+            "pcseg": payload.get("obstacle_mask"),
+            "elevation": tensor[..., 0],
+            "normals": tensor[..., 1:4],
+            "valid_mask": payload.get("valid_mask"),
         }
         self._environment_cache[environment] = result
         return result
@@ -228,21 +234,27 @@ class MPTNeuralAstarDataset(Dataset):
             if "mask" in path_payload
             else np.asarray(env["mask"], dtype=np.float32)
         )
-        uav_mask = generate_survey_mask(
-            shape,
-            trajectory,
-            self.base_mask_seed + self.epoch + int(item) * 1_000_003,
-            bounds=bounds,
-            resolution=float(env["resolution"]),
-            p_mask=self.p_mask,
-            vehicle_radius_m=SAFETY_COST_CONFIG.vehicle_radius_meters,
-            require_trajectory_clear=True,
-        )
-        maze = erode_mask_for_vehicle(
-            source_mask * uav_mask,
-            vehicle_radius_meters=SAFETY_COST_CONFIG.vehicle_radius_meters,
-            resolution=float(env["resolution"]),
-        ).astype(np.float32)
+        survey_seed = self.base_mask_seed + self.epoch + int(item) * 1_000_003
+        resolution = float(env["resolution"])
+        radius = SAFETY_COST_CONFIG.vehicle_radius_meters
+        if env["pcseg"] is None:
+            uav_mask = generate_survey_mask(
+                shape, trajectory, survey_seed, bounds=bounds,
+                resolution=resolution, p_mask=self.p_mask, vehicle_radius_m=radius,
+                require_trajectory_clear=True,
+            )
+            maze = erode_mask_for_vehicle(
+                source_mask * uav_mask, vehicle_radius_meters=radius, resolution=resolution,
+            )
+        else:
+            valid = source_mask > 0.5
+            if env["valid_mask"] is not None:
+                valid &= env["valid_mask"]
+            maze = pcseg_training_mask(
+                env["elevation"], env["normals"], env["pcseg"], valid, trajectory[0], trajectory[-1],
+                seed=survey_seed, bounds=bounds, resolution=resolution, p_mask=self.p_mask, radius=radius,
+            )
+        maze = maze.astype(np.float32)
         start_pose = trajectory[0]
         goal_pose = trajectory[-1]
         self._require_in_bounds(start_pose, bounds, label="start")
@@ -250,6 +262,8 @@ class MPTNeuralAstarDataset(Dataset):
         start = world_to_grid(float(start_pose[0]), float(start_pose[1]), shape=maze.shape)
         goal = world_to_grid(float(goal_pose[0]), float(goal_pose[1]), shape=maze.shape)
         if maze[start] < 0.5 or maze[goal] < 0.5:
+            if env["pcseg"] is not None:
+                return None
             raise ValueError(
                 f"physical task endpoint is outside the final mask: "
                 f"{environment}/path_{path_id}, start={start}, goal={goal}"
@@ -257,6 +271,8 @@ class MPTNeuralAstarDataset(Dataset):
 
         policies, distances = moore_labels(maze, goal)
         if distances[0, 0, start[0], start[1]] < 0:
+            if env["pcseg"] is not None:
+                return None
             raise ValueError(
                 f"physical task is disconnected: {environment}/path_{path_id}"
             )
@@ -322,18 +338,33 @@ def _loss_for_batch(model, batch, device: torch.device) -> torch.Tensor:
     return L1Loss(histories, optimal)
 
 
-def _mean_validation_loss(model, loader: Iterable, device: torch.device) -> float:
+def _collate_reachable(samples):
+    reachable = [sample for sample in samples if sample is not None]
+    return (default_collate(reachable) if reachable else None, len(samples) - len(reachable))
+
+
+def _mean_validation_loss(model, loader: Iterable, device: torch.device) -> tuple[float, int]:
     model.eval()
     # Official inference searches the whole grid.  Validation here measures the
     # training objective with the official training horizon, so a small GPU
     # preflight does not turn into a full benchmark.
     model.astar.train()
-    losses: List[float] = []
+    total_loss = 0.0
+    count = skipped = 0
     with torch.no_grad():
-        for batch in loader:
-            losses.append(float(_loss_for_batch(model, batch, device).item()))
+        for batch, rejected in loader:
+            skipped += rejected
+            if batch is not None:
+                size = len(batch[0])
+                total_loss += float(_loss_for_batch(model, batch, device).item()) * size
+                count += size
     model.astar.eval()
-    return float(np.mean(losses))
+    return total_loss / count, skipped
+
+
+def _training_config(args):
+    return {key: str(value) if isinstance(value, Path) else value
+            for key, value in vars(args).items()}
 
 
 def _checkpoint_payload(
@@ -350,10 +381,6 @@ def _checkpoint_payload(
     current_state = {
         name: value.detach().cpu() for name, value in model.state_dict().items()
     }
-    training = {
-        key: str(value) if isinstance(value, Path) else value
-        for key, value in vars(args).items()
-    }
     return {
         "epoch": int(epoch),
         "updates": int(updates),
@@ -364,10 +391,10 @@ def _checkpoint_payload(
         "preflight_only": bool(args.preflight_only),
         "official_source_commit": "ff7ef1684facb451662e942aaa4978432a1cbead",
         "architecture": dict(ARCHITECTURE),
-        "training": training,
+        "training": _training_config(args),
         "environment_split": environment_split,
         "coordinate_frame": "physical_map_frame",
-        "mask_seed_schedule": "base_mask_seed_plus_epoch",
+        "mask_seed_schedule": MASK_SEED_SCHEDULE,
     }
 
 
@@ -379,6 +406,7 @@ def _save_checkpoint(payload: Dict[str, object], output: Path) -> None:
 
 
 def train(args: argparse.Namespace) -> Dict[str, object]:
+    wall_started = time.perf_counter()
     prepare_official_runtime()
     random.seed(args.seed)
     np.random.seed(args.seed)
@@ -390,12 +418,16 @@ def train(args: argparse.Namespace) -> Dict[str, object]:
     if device.type == "cuda" and not torch.cuda.is_available():
         raise RuntimeError("CUDA was requested but is not visible in this process")
 
-    environment_split = frozen_stage1_environment_split(
-        args.dataset_root,
-        seed=args.seed,
-        train_count=args.train_environments,
-        validation_count=args.validation_environments,
-    )
+    if args.all_split_environments:
+        environment_split = {
+            "train": discover_split_environments(args.dataset_root / "train"),
+            "validation": discover_split_environments(args.dataset_root / "val"),
+        }
+    else:
+        environment_split = frozen_stage1_environment_split(
+            args.dataset_root, seed=args.seed, train_count=args.train_environments,
+            validation_count=args.validation_environments,
+        )
     train_set = MPTNeuralAstarDataset(
         args.dataset_root,
         "train",
@@ -419,6 +451,7 @@ def train(args: argparse.Namespace) -> Dict[str, object]:
         batch_size=args.batch_size,
         shuffle=True,
         num_workers=args.num_workers,
+        collate_fn=_collate_reachable,
         generator=torch.Generator().manual_seed(args.seed),
     )
     validation_loader = DataLoader(
@@ -426,6 +459,7 @@ def train(args: argparse.Namespace) -> Dict[str, object]:
         batch_size=args.batch_size,
         shuffle=False,
         num_workers=args.num_workers,
+        collate_fn=_collate_reachable,
     )
 
     model = build_official_model().to(device)
@@ -435,6 +469,7 @@ def train(args: argparse.Namespace) -> Dict[str, object]:
     updates = 0
     best_validation_loss = float("inf")
     best_state: Dict[str, torch.Tensor] = {}
+    previous_summary = {}
     if args.resume is not None:
         resume = torch.load(args.resume, map_location=device, weights_only=False)
         model.load_state_dict(resume["model_state_dict"], strict=True)
@@ -448,12 +483,17 @@ def train(args: argparse.Namespace) -> Dict[str, object]:
             name: value.detach().cpu()
             for name, value in resume.get("best_state_dict", {}).items()
         }
+        previous_metadata = args.resume.with_suffix(args.resume.suffix + ".json")
+        if previous_metadata.is_file():
+            previous_summary = json.loads(previous_metadata.read_text())
+            if int(previous_summary["updates"]) != updates:
+                raise ValueError("Resume metadata and checkpoint updates differ")
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
 
     losses: List[float] = []
     update_seconds: List[float] = []
-    history: List[Dict[str, float]] = []
+    history: List[Dict[str, float]] = list(previous_summary.get("history", []))
     output = Path(args.output)
     last_output = output.with_name(f"{output.stem}_last{output.suffix}")
     epoch_limit = (
@@ -462,11 +502,24 @@ def train(args: argparse.Namespace) -> Dict[str, object]:
         else int(args.epochs)
     )
     last_validation_loss = float("nan")
+    patience_best = float("inf")
+    epochs_without_improvement = 0
+    for record in history:
+        if record["validation_loss"] < patience_best - args.min_delta:
+            patience_best = record["validation_loss"]
+            epochs_without_improvement = 0
+        else:
+            epochs_without_improvement += 1
+    stop_reason = "epoch_budget"
     for epoch in range(start_epoch, epoch_limit):
         train_set.set_epoch(epoch)
         model.train()
         epoch_losses: List[float] = []
-        for batch in train_loader:
+        skipped_train = 0
+        for batch, rejected in train_loader:
+            skipped_train += rejected
+            if batch is None:
+                continue
             started = time.perf_counter()
             optimizer.zero_grad(set_to_none=True)
             loss = _loss_for_batch(model, batch, device)
@@ -498,15 +551,18 @@ def train(args: argparse.Namespace) -> Dict[str, object]:
             break
         if not args.preflight_only:
             validation_set.set_epoch(0)
-            last_validation_loss = _mean_validation_loss(
+            last_validation_loss, skipped_val = _mean_validation_loss(
                 model, validation_loader, device
             )
             epoch_train_loss = float(np.mean(epoch_losses))
             history.append(
                 {
                     "epoch": float(epoch),
+                    "updates": updates,
                     "train_loss": epoch_train_loss,
                     "validation_loss": last_validation_loss,
+                    "skipped_train": skipped_train,
+                    "skipped_validation": skipped_val,
                 }
             )
             improved = last_validation_loss < best_validation_loss
@@ -534,13 +590,21 @@ def train(args: argparse.Namespace) -> Dict[str, object]:
                 f"validation_loss={last_validation_loss:.6f} best={improved}",
                 flush=True,
             )
+            if last_validation_loss < patience_best - args.min_delta:
+                patience_best = last_validation_loss
+                epochs_without_improvement = 0
+            else:
+                epochs_without_improvement += 1
+            if args.patience and epochs_without_improvement >= args.patience:
+                stop_reason = "validation_plateau"
+                break
         if args.max_updates is not None and updates >= args.max_updates:
             break
 
     final_epoch = epoch if "epoch" in locals() else start_epoch - 1
     if args.preflight_only:
         validation_set.set_epoch(0)
-        last_validation_loss = _mean_validation_loss(model, validation_loader, device)
+        last_validation_loss, _ = _mean_validation_loss(model, validation_loader, device)
         best_validation_loss = last_validation_loss
         best_state = {
             name: value.detach().cpu() for name, value in model.state_dict().items()
@@ -559,6 +623,10 @@ def train(args: argparse.Namespace) -> Dict[str, object]:
     peak_memory = (
         int(torch.cuda.max_memory_allocated(device)) if device.type == "cuda" else 0
     )
+    peak_memory = max(peak_memory, int(previous_summary.get("peak_cuda_memory_bytes", 0)))
+    previous_updates = int(previous_summary.get("updates", 0))
+    total_update_seconds = (sum(update_seconds) +
+                            previous_updates * float(previous_summary.get("mean_update_seconds", 0)))
 
     summary: Dict[str, object] = {
         "device": str(device),
@@ -572,19 +640,24 @@ def train(args: argparse.Namespace) -> Dict[str, object]:
             )
         ),
         "updates": updates,
-        "epochs_touched": final_epoch - start_epoch + 1,
-        "first_loss": losses[0],
+        "epochs_touched": len(history) or final_epoch - start_epoch + 1,
+        "first_loss": previous_summary.get("first_loss", losses[0]),
         "last_loss": losses[-1],
         "validation_loss": last_validation_loss,
         "best_validation_loss": best_validation_loss,
-        "mean_update_seconds": float(np.mean(update_seconds)),
+        "mean_update_seconds": total_update_seconds / (previous_updates + len(update_seconds)),
+        "wall_time_s": float(previous_summary.get("wall_time_s", 0)) + time.perf_counter() - wall_started,
         "peak_cuda_memory_bytes": peak_memory,
         "checkpoint": str(output),
         "preflight_only": bool(args.preflight_only),
-        "mask_seed_schedule": "base_mask_seed_plus_epoch",
+        "mask_seed_schedule": MASK_SEED_SCHEDULE,
         "coordinate_frame": "physical_map_frame",
         "environment_split_seed": int(args.seed),
         "history": history,
+        "stop_reason": stop_reason,
+        "training": _training_config(args),
+        "environment_counts": {key: len(value) for key, value in environment_split.items()},
+        "observation": "pcseg_uav_survey_endpoint_only" if args.all_split_environments else "uav_survey",
     }
     summary_path = output.with_suffix(output.suffix + ".json")
     summary_path.write_text(json.dumps(summary, indent=2) + "\n")
@@ -602,11 +675,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--p-mask", type=float, default=0.5)
     parser.add_argument("--train-environments", type=int, default=240)
     parser.add_argument("--validation-environments", type=int, default=60)
+    parser.add_argument("--all-split-environments", action="store_true")
     parser.add_argument("--train-tasks", type=int, default=32)
     parser.add_argument("--validation-tasks", type=int, default=8)
     parser.add_argument("--batch-size", type=int, default=1)
     parser.add_argument("--num-workers", type=int, default=0)
     parser.add_argument("--epochs", type=int, default=0)
+    parser.add_argument("--patience", type=int, default=0)
+    parser.add_argument("--min-delta", type=float, default=0.0)
     parser.add_argument("--max-updates", type=int, default=None)
     parser.add_argument("--log-every", type=int, default=50)
     parser.add_argument("--resume", type=Path, default=None)
@@ -620,7 +696,7 @@ def main() -> None:
     args = build_parser().parse_args()
     if args.output is None:
         args.output = (
-            Path("/tmp/neural_astar_preflight.pth")
+            Path(tempfile.gettempdir()) / "neural_astar_preflight.pth"
             if args.preflight_only
             else Path("baselines/checkpoints/neural_astar_mpt.pth")
         )
@@ -632,6 +708,8 @@ def main() -> None:
         raise ValueError("--max-updates must be positive when provided")
     if args.num_workers < 0:
         raise ValueError("--num-workers must be non-negative")
+    if args.patience < 0 or args.min_delta < 0:
+        raise ValueError("--patience and --min-delta must be non-negative")
     if not 0.0 < args.train_tmax <= 1.0:
         raise ValueError("--train-tmax must be in (0,1]")
     if args.preflight_only:

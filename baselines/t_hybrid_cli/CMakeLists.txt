@@ -29,3 +29,4 @@ target_include_directories(t_hybrid_plan PRIVATE
 target_link_directories(t_hybrid_plan PRIVATE ${OMPL_LIBRARY_DIRS})
 target_link_libraries(t_hybrid_plan PRIVATE ${OMPL_LIBRARIES})
 target_compile_options(t_hybrid_plan PRIVATE ${OMPL_CFLAGS_OTHER})
+target_compile_definitions(t_hybrid_plan PRIVATE MPT_STABLE_PREDECESSORS)

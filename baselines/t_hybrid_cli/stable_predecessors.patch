@@ -1,0 +1,22 @@
+--- a/baselines/third_party/T-Hybrid-planner/src/path_planner/src/algorithm.cpp
++++ b/baselines/third_party/T-Hybrid-planner/src/path_planner/src/algorithm.cpp
+@@ -43,3 +43,7 @@
+                                float* dubinsLookup,
+-                               Visualize& visualization) {
++                               Visualize& visualization
++#ifdef MPT_STABLE_PREDECESSORS
++                               , std::deque<Node3D>& path_nodes
++#endif
++                               ) {
+
+@@ -244,2 +248,10 @@
+
++#ifdef MPT_STABLE_PREDECESSORS
++                // A reopened voxel can overwrite its mutable label. The
++                // accepted edge retains the exact pose that produced it.
++                if (nSucc->getPred() == nPred) {
++                  path_nodes.push_back(*nPred);
++                  nSucc->setPred(&path_nodes.back());
++                }
++#endif
+                 // put successor on open list

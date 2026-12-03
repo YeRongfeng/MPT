@@ -1,0 +1,26 @@
+--- a/baselines/third_party/uneven_planner_original/src/uneven_planner/uneven_map/src/uneven_map.cpp
++++ b/baselines/third_party/uneven_planner_original/src/uneven_planner/uneven_map/src/uneven_map.cpp
+@@ -135,6 +135,21 @@
+         pcl::CropBox<pcl::PointXYZ> clipper;
+-        clipper.setMin(Eigen::Vector4f(-10.0, -10.0, -0.01, 1.0));
+-        clipper.setMax(Eigen::Vector4f(10.0, 10.0, 5.0, 1.0));
++        bool observed_height_range;
++        nh.param("uneven_map/observed_height_range", observed_height_range, false);
++        Eigen::Vector4f minimum(-10.0, -10.0, -0.01, 1.0);
++        Eigen::Vector4f maximum(10.0, 10.0, 5.0, 1.0);
++        if (observed_height_range && !cloudMapOrigin.empty())
++        {
++            // The adapter supplies only observed points. Keep their absolute height
++            // coordinate and the upstream 20 m horizontal crop.
++            const auto less_z = [](const pcl::PointXYZ& a, const pcl::PointXYZ& b) {
++                return a.z < b.z;
++            };
++            const auto bounds = std::minmax_element(cloudMapOrigin.begin(), cloudMapOrigin.end(), less_z);
++            minimum.z() = bounds.first->z;
++            maximum.z() = bounds.second->z;
++        }
++        clipper.setMin(minimum);
++        clipper.setMax(maximum);
+         clipper.setInputCloud(cloudMapOrigin.makeShared());
+         clipper.filter(cloudMapClipper);
+         cloudMapOrigin.clear();

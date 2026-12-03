@@ -1,0 +1,33 @@
+<launch>
+  <arg name="pcd" />
+  <arg name="map_file" />
+  <arg name="start_x" />
+  <arg name="start_y" />
+  <arg name="start_yaw" />
+  <arg name="goal_x" />
+  <arg name="goal_y" />
+  <arg name="goal_yaw" />
+  <arg name="samples" default="200" />
+  <arg name="unknown_distance_threshold" default="-1.0" />
+  <arg name="write_map_cache" default="true" />
+  <arg name="observed_height_range" default="false" />
+
+  <node pkg="uneven_baseline_cli" type="uneven_plan_once" name="uneven_plan_once" output="screen" required="true">
+    <rosparam command="load" file="$(find uneven_baseline_cli)/config/run_all.yaml" />
+    <param name="uneven_map/map_pcd" value="$(arg pcd)" />
+    <param name="uneven_map/map_file" value="$(arg map_file)" />
+    <param name="uneven_map/map_size_x" value="20.0" />
+    <param name="uneven_map/map_size_y" value="20.0" />
+    <param name="uneven_map/in_test" value="false" />
+    <param name="uneven_map/unknown_distance_threshold" value="$(arg unknown_distance_threshold)" />
+    <param name="uneven_map/write_map_cache" value="$(arg write_map_cache)" />
+    <param name="uneven_map/observed_height_range" value="$(arg observed_height_range)" />
+    <param name="start_x" value="$(arg start_x)" />
+    <param name="start_y" value="$(arg start_y)" />
+    <param name="start_yaw" value="$(arg start_yaw)" />
+    <param name="goal_x" value="$(arg goal_x)" />
+    <param name="goal_y" value="$(arg goal_y)" />
+    <param name="goal_yaw" value="$(arg goal_yaw)" />
+    <param name="samples" value="$(arg samples)" />
+  </node>
+</launch>

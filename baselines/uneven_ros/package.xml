@@ -1,0 +1,18 @@
+<?xml version="1.0"?>
+<package format="2">
+  <name>uneven_baseline_cli</name>
+  <version>0.0.1</version>
+  <description>One-shot adapter for the original Uneven Planner chain.</description>
+  <maintainer email="mpt@example.com">MPT baseline adapter</maintainer>
+  <license>MIT</license>
+
+  <buildtool_depend>catkin</buildtool_depend>
+  <build_depend>roscpp</build_depend>
+  <build_depend>uneven_map</build_depend>
+  <build_depend>front_end</build_depend>
+  <build_depend>back_end</build_depend>
+  <exec_depend>roscpp</exec_depend>
+  <exec_depend>uneven_map</exec_depend>
+  <exec_depend>front_end</exec_depend>
+  <exec_depend>back_end</exec_depend>
+</package>

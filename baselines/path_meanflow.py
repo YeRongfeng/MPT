@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from time import perf_counter
 from typing import Any, Dict, Optional
 
 import numpy as np
@@ -42,8 +43,11 @@ def plan_path_meanflow(
     checkpoint: str,
     source_seed: int,
     device: Optional[str] = None,
+    num_candidates: int = 1,
 ) -> Dict[str, Any]:
     model, ckpt, torch_device = load_path_meanflow(checkpoint, device)
+    if getattr(task, "observed_mask", None) is not None:
+        return _plan_canonical_observation(task, model, ckpt, torch_device, source_seed, num_candidates)
     normals = np.asarray(task.normals, dtype=np.float32)
     measured_world_normals = getattr(task, "measured_world_normals", None)
     if measured_world_normals is not None:
@@ -146,3 +150,60 @@ def plan_path_meanflow(
         "checkpoint_stage": ckpt.get("stage"),
         "canonicalization_semantics": ckpt.get("canonicalization_semantics"),
     }
+
+
+@torch.inference_mode()
+def _plan_canonical_observation(task, model, checkpoint, device, source_seed, count):
+    from path_meanflow.inference.planner import _prepare_inputs
+    from path_meanflow.inference.visible_gate import (
+        _select, sample_batch_candidates, score_visible_candidates,
+    )
+
+    started = perf_counter()
+    seed = int(source_seed) + int(task.path_id) * 1_000_003
+    try:
+        map_input, start, goal, world_start, world_goal, canonical = _prepare_inputs(
+            model, checkpoint, device, task.visible_normals, task.mask, task.start, task.goal, seed,
+            visible_only=count > 1,
+        )
+    except ValueError as exc:
+        if "lies in unknown or forbidden vehicle-center space" not in str(exc):
+            raise
+        return dict(found=False, path=None, expansions=0, failure_reason="occupied_endpoint",
+                    input="canonical_visible_normals", setup_time_ms=(perf_counter()-started)*1000,
+                    query_time_ms=0.0)
+    if device.type == "cuda":
+        torch.cuda.synchronize(device)
+    setup_ms = (perf_counter() - started) * 1000
+    started = perf_counter()
+    rng_device = "cpu" if count > 1 else device
+    rng = torch.Generator(device=rng_device).manual_seed(seed)
+    noise = torch.randn(count, model.num_edges, 2, generator=rng, device=rng_device).to(device)
+    gate_count = None
+    if count == 1:
+        state = model.sample_one_step(map_input, start, goal, source_noise=noise, return_state=True)
+        geometry = model.evaluate_trajectory_state(state, start, goal)
+        audit = model.audit_trajectory_state_curvature(state, start, goal)
+        index, found = 0, True
+    else:
+        geometry, audit = sample_batch_candidates(model, map_input, start, goal, noise)
+        scores = score_visible_candidates(map_input, geometry, audit)
+        selection, passed = _select(scores)
+        index, found = int(selection.item()), bool(passed.item())
+        gate_count = int(scores["gate_all_ok"].sum().item())
+    pose = torch.cat((geometry["position"][index], geometry["yaw"][index, :, None]), dim=1)
+    if canonical:
+        pose = decanonicalize_trajectory(pose, world_start, world_goal)
+    path = pose.cpu().numpy()
+    curvature = geometry["curvature"][index].cpu().numpy()
+    audit = audit[index].cpu().numpy()
+    if not (np.isfinite(path).all() and np.isfinite(audit).all()):
+        found = False
+        reason = "nonfinite_path"
+    else:
+        reason = None if found else "visible_gate_rejected"
+    return dict(found=found, path=path if found else None, expansions=count,
+                input="canonical_visible_normals", failure_reason=reason,
+                endpoint_tangent_yaw=path[[0, -1], 2], curvature=curvature,
+                curvature_audit=audit, gate_passed_count=gate_count,
+                setup_time_ms=setup_ms, query_time_ms=(perf_counter() - started) * 1000)

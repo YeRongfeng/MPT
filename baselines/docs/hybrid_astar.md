@@ -1,5 +1,18 @@
 # 搜索基线：T-Hybrid A*
 
+## 20 m PCSEG 森林适配
+
+`t_hybrid_astar` 使用独立 CLI 运行原生搜索。`t_hybrid_astar_smooth` 在同一搜索路径上
+尝试半径 0.625 m 的 Dubins 末端接驳，再按可见净空和解析曲率拟合锁定位姿的轨迹。
+官方搜索会复用栅格中的状态标签。CLI 构建保存每次接受的前驱状态，防止标签覆盖后形成
+回溯循环。旧 ROS 入口沿用原接口。
+
+```bash
+git apply baselines/t_hybrid_cli/stable_predecessors.patch
+cmake -S baselines/t_hybrid_cli -B baselines/t_hybrid_cli/build
+cmake --build baselines/t_hybrid_cli/build -j2
+```
+
 ## 选定
 
 论文主表的搜索行写 **T-Hybrid A\***（Liu et al., IROS 2023），使用其官方 ROS 节点。

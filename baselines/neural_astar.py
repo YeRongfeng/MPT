@@ -5,6 +5,7 @@ from __future__ import annotations
 import collections.abc
 import sys
 import types
+from time import perf_counter
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
@@ -12,7 +13,6 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from baselines.common import world_to_grid
 from baselines.neural_astar_data import path_map_to_world, task_to_maps
 
 
@@ -21,6 +21,7 @@ OFFICIAL_ROOT = REPO / "baselines" / "third_party" / "neural-astar"
 OFFICIAL_SMP = OFFICIAL_ROOT / "thirdparty" / "segmentation_models_pytorch"
 OFFICIAL_PYTHON = OFFICIAL_ROOT / "thirdparty" / "python"
 DEFAULT_CHECKPOINT = REPO / "baselines" / "checkpoints" / "neural_astar_mpt.pth"
+FOREST_CHECKPOINT = REPO / "baselines" / "checkpoints" / "neural_astar_forest_pcseg.pth"
 ARCHITECTURE = {
     "encoder_input": "m+",
     "encoder_arch": "Unet",
@@ -149,8 +150,26 @@ def plan_neural_astar(
 ) -> Dict[str, Any]:
     """Plan with learned costs and the official differentiable A* search."""
 
+    started = perf_counter()
+    try:
+        maze, start_map, goal_map = task_to_maps(task)
+    except ValueError as exc:
+        if not str(exc).startswith("start/goal must be traversable"):
+            raise
+        return dict(found=False, path=None, expansions=0, failure_reason="occupied_endpoint",
+                    input="binary_partial_observation_grid",
+                    setup_time_ms=(perf_counter() - started) * 1000, query_time_ms=0.0)
+    from scipy.ndimage import label
+
+    components, _ = label(maze[0, 0], structure=np.ones((3, 3)))
+    start_cell = tuple(np.argwhere(start_map[0, 0])[0])
+    goal_cell = tuple(np.argwhere(goal_map[0, 0])[0])
+    setup_ms = (perf_counter() - started) * 1000
+    if components[start_cell] != components[goal_cell]:
+        return dict(found=False, path=None, expansions=0, failure_reason="disconnected_grid",
+                    input="binary_partial_observation_grid", setup_time_ms=setup_ms, query_time_ms=0.0)
     model, payload, torch_device = load_neural_astar(checkpoint, device)
-    maze, start_map, goal_map = task_to_maps(task)
+    started = perf_counter()
     maze_t = torch.from_numpy(maze).to(torch_device)
     start_t = torch.from_numpy(start_map).to(torch_device)
     goal_t = torch.from_numpy(goal_map).to(torch_device)
@@ -159,22 +178,23 @@ def plan_neural_astar(
             model, maze_t, start_t, goal_t
         )
 
-    shape = tuple(int(value) for value in task.occupancy.shape)
-    start_cell = world_to_grid(float(task.start[0]), float(task.start[1]), shape=shape)
-    goal_cell = world_to_grid(float(task.goal[0]), float(task.goal[1]), shape=shape)
-    path = path_map_to_world(
-        path_maps[0, 0].detach().cpu().numpy(), start_cell, goal_cell
-    )
-    expansions = int(histories[0, 0].sum().detach().cpu())
+    path_map = path_maps[0, 0].detach().cpu().numpy()
+    visited = float(histories[0, 0].sum().detach().cpu())
+    finite = np.isfinite(visited) and np.isfinite(path_map).all()
+    path = (path_map_to_world((path_map > 0.5) & (maze[0, 0] > 0.5), start_cell, goal_cell)
+            if finite else np.empty((0, 2)))
+    expansions = int(visited) if finite else None
+    timing = dict(setup_time_ms=setup_ms, query_time_ms=(perf_counter() - started) * 1000)
     if path.shape[0] < 2:
         return {
             "found": False,
             "path": None,
             "curvature": None,
             "expansions": expansions,
-            "failure_reason": "official_neural_astar_no_path",
+            "failure_reason": "official_neural_astar_no_path" if finite else "nonfinite_search",
             "input": "binary_partial_observation_grid",
             "checkpoint": str(Path(checkpoint)),
+            **timing,
         }
 
     # The grid planner addresses cell centers. Restore the exact task endpoints
@@ -191,4 +211,18 @@ def plan_neural_astar(
         "checkpoint": str(Path(checkpoint)),
         "checkpoint_epoch": payload.get("epoch"),
         "official_source_commit": "ff7ef1684facb451662e942aaa4978432a1cbead",
+        **timing,
     }
+
+
+def plan_neural_astar_spline(task, *, checkpoint, device=None):
+    return fit_neural_astar_path(task, plan_neural_astar(task, checkpoint=checkpoint, device=device))
+
+
+def fit_neural_astar_path(task, raw):
+    from baselines.visible_spline import endpoint_turn_seed, postprocess_path
+
+    return postprocess_path(
+        task, raw, seeds=lambda path, safe: endpoint_turn_seed(path, task.start, task.goal, safe),
+        curvature_weights=(0.35, 3.0, 24.0, 160.0),
+    )

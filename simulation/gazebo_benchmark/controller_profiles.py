@@ -53,6 +53,12 @@ def controller_parameters(config, name):
         for key, value in config[name]["core"].items():
             if teb[key] != value or source_teb[key] != value:
                 raise ValueError(f"CAP core {key} disagrees with its historical active/source parameters")
+        calibration = config[name].get("calibration")
+        if calibration is not None:
+            if set(calibration) != {"max_vel_theta", "acc_lim_theta", "global_plan_viapoint_sep"}:
+                raise ValueError("CAP calibration must specify only the steering and via-point settings")
+            teb.update(calibration)
+            teb["footprint_model"] = {"type": "polygon", "vertices": outline}
     else:
         profile = config["strict_teb"]["profiles"][name].copy()
         use_costmap_footprint = profile.pop("use_costmap_footprint", False)
@@ -104,7 +110,8 @@ def verify_controller(config, name, expected_pid):
     proxy = xmlrpc.client.ServerProxy(uri)
     bus = proxy.getBusInfo(rospy.get_name())[2]
     expected = role["subscribes_subgrid"]
-    connected = any(row[2] == "i" and row[4] == "/subgrid_map" and row[5] for row in bus)
+    connected = any(row[2] == "i" and row[3] == "TCPROS"
+                    and row[4] == "/subgrid_map" and row[5] for row in bus)
     if (("/subgrid_map" in subscriptions) != expected
             or connected != expected):
         raise RuntimeError(f"{name} unexpected map subscriptions: {subscriptions}, subgrid connected={connected}")

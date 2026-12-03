@@ -42,6 +42,10 @@ cap_local:
     robot_max_edge: 12
     robot_min_edge: 9
     weight_viapoint: 3.2
+  calibration:
+    max_vel_theta: 1.0
+    acc_lim_theta: 0.6
+    global_plan_viapoint_sep: 1.5
 tasks:
   - id: 0
     design_candidate: 2156

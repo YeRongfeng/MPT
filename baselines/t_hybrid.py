@@ -1,9 +1,7 @@
-"""Call official T-Hybrid A* over ROS on a Path MeanFlow task.
+"""Run native T-Hybrid A* with a visible map and optional geometric smoothing.
 
-The paper baseline is the upstream ROS node (planner, smoother, path
-topics), not the diagnostic CLI. Occupancy is published as OccupancyGrid;
-roll/pitch/roughness still come from elevation/normals as T-Hybrid voxels.
-The shared evaluator scores the resulting path with our hard checks.
+Canonical observations use the standalone search binary. Historical evaluation
+recipes retain the original ROS entry point.
 """
 
 from __future__ import annotations
@@ -13,6 +11,7 @@ import os
 import re
 import signal
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
@@ -21,12 +20,14 @@ import numpy as np
 
 from baselines.common import grid_to_world
 from path_meanflow.config import MAP_CONFIG, MAP_RESOLUTION, SAFETY_COST_CONFIG
+from path_meanflow.perception.raster_inputs import forest_checkpoint_normals
 
 REPO = Path(__file__).resolve().parents[1]
 CATKIN_WS = REPO / "baselines" / "t_hybrid_ws"
 DEVEL_SETUP = CATKIN_WS / "devel" / "setup.bash"
 BASE_RUNTIME_DIR = CATKIN_WS / "runtime"
 CLIENT = REPO / "baselines" / "t_hybrid_ros" / "plan_once.py"
+CLI = REPO / "baselines" / "t_hybrid_cli" / "build" / "t_hybrid_plan"
 ROS_PYTHON = "/usr/bin/python3"
 NOETIC_SETUP = "/opt/ros/noetic/setup.bash"
 
@@ -265,6 +266,8 @@ def _timeout_result(info: str, timeout_s: float) -> Dict[str, Any]:
 
 
 def plan_t_hybrid(task, *, timeout_s: float = 60.0) -> Dict[str, Any]:
+    if getattr(task, "observed_mask", None) is not None:
+        return plan_t_hybrid_cli(task, timeout_s=timeout_s)
     info = "ros_occupancy_and_terrain_voxels"
     if task.occupancy is None or task.elevation is None or task.normals is None:
         return {
@@ -352,3 +355,77 @@ def plan_t_hybrid(task, *, timeout_s: float = 60.0) -> Dict[str, Any]:
     }
     result.update(timings)
     return result
+
+
+def plan_t_hybrid_cli(task, *, timeout_s: float = 60.0) -> Dict[str, Any]:
+    info = "cli_visible_occupancy_and_terrain_voxels"
+    started = time.perf_counter()
+    with tempfile.TemporaryDirectory(prefix="t_hybrid-") as directory:
+        occupancy, terrain = Path(directory) / "occupancy.txt", Path(directory) / "terrain.txt"
+        # The native collision lookup applies its own 0.4 m square footprint.
+        canonical = getattr(task, "visible_free_mask", None) is not None
+        blocked = ~task.visible_free_mask if canonical else task.occupancy
+        # The stored forest convention negates XY relative to the geometric normal.
+        normals = forest_checkpoint_normals(task.normals) if canonical else task.normals
+        write_occupancy(occupancy, blocked)
+        write_terrain(terrain, blocked, task.elevation, normals)
+        setup_ms = (time.perf_counter() - started) * 1000
+        start = (*world_to_thybrid(*task.start[:2]), task.start[2])
+        goal = (*world_to_thybrid(*task.goal[:2]), task.goal[2])
+        started = time.perf_counter()
+        try:
+            proc = subprocess.run(
+                [str(CLI), str(occupancy), str(terrain), *map(str, (*start, *goal))],
+                capture_output=True, text=True, timeout=timeout_s,
+            )
+        except subprocess.TimeoutExpired:
+            result = _timeout_result(info, timeout_s)
+            result.update(setup_time_ms=setup_ms, query_time_ms=(time.perf_counter() - started) * 1000)
+            return result
+        path = _parse_path(proc.stdout)
+    found = proc.returncode == 0 and len(path) >= 2 and np.isfinite(path).all()
+    native_failure = re.search(r"failure=(\w+)", proc.stderr)
+    reason = (native_failure[1] if native_failure else
+              "no_path" if proc.returncode == 1 else f"t_hybrid_exit_{proc.returncode}")
+    if found and np.any(np.linalg.norm(path[[0, -1], :2] - [task.start[:2], task.goal[:2]], axis=1)
+                        > CELL_SIZE + 1e-3):
+        found = False
+        reason = "endpoint_position_mismatch"
+    return dict(found=bool(found), path=path if found else None, expansions=None,
+                failure_reason=None if found else reason,
+                input=info, setup_time_ms=setup_ms, query_time_ms=(time.perf_counter() - started) * 1000)
+
+
+def dubins_seeds(path, goal, is_safe):
+    """Try forward analytic end shots at several distances from the goal."""
+    distance_to_end = np.r_[np.cumsum(np.linalg.norm(np.diff(path[:, :2], axis=0), axis=1)[::-1])[::-1], 0]
+    used = set()
+    for distance in (1.0, 2.0, 3.0, 4.0):
+        cut = int(np.argmin(np.abs(distance_to_end - distance)))
+        if cut in used:
+            continue
+        used.add(cut)
+        start = path[cut]
+        proc = subprocess.run(
+            [str(CLI), "--dubins", *map(str, (*start, *goal, 1.0 / 1.6))],
+            capture_output=True, text=True, timeout=5,
+        )
+        if proc.returncode != 0:
+            continue
+        connector = np.fromstring(proc.stdout, sep=" ").reshape(-1, 3)
+        if len(connector) >= 2 and is_safe(connector[:, :2]):
+            yield np.concatenate([path[:cut, :2], connector[:, :2]])
+
+
+def plan_t_hybrid_smooth(task, *, timeout_s: float = 60.0) -> Dict[str, Any]:
+    return smooth_t_hybrid_path(task, plan_t_hybrid_cli(task, timeout_s=timeout_s))
+
+
+def smooth_t_hybrid_path(task, raw) -> Dict[str, Any]:
+    from baselines.visible_spline import endpoint_turn_seed, postprocess_path
+
+    def seeds(path, safe):
+        yield from dubins_seeds(path, task.goal, safe)
+        yield from endpoint_turn_seed(path, task.start, task.goal, safe)
+
+    return postprocess_path(task, raw, seeds=seeds, fallback_to_raw=True)
