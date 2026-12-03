@@ -37,13 +37,17 @@ ROOT = Path(__file__).resolve().parents[2]
 DATA = (ROOT / "data/datasets/forest_20m_pcseg").resolve()
 SPLITS = ("val", "train")
 MODELS = {
-    "forest_stage2_main": ("二阶段主模型（10,000 次更新）", "forest_stage2_main.pth"),
-    "forest_stage2_balanced": ("二阶段均衡模型", "forest_stage2_balanced.pth"),
-    "forest_stage2_strict_curv": ("二阶段严格曲率模型", "forest_stage2_strict_curv.pth"),
-    "forest_stage1_prior": ("一阶段先验（20 轮）", "forest_stage1_prior.pth"),
-    "baseline_pcseg": ("对照基线：点云分割与航线扫图", "baseline_pcseg_v3_u11700.pth"),
-    "baseline_clean": ("对照基线：清洁样本训练", "baseline_clean_s2_u7200.pth"),
-    "baseline_hist": ("对照基线：历史二阶段训练", "baseline_hist_s2_50k.pth"),
+    "forest_stage2_main": ("二阶段主模型（10,000 次更新）", "data/releases/forest_stage2_main.pth"),
+    "forest_stage2_balanced": ("二阶段均衡模型", "data/releases/forest_stage2_balanced.pth"),
+    "forest_stage2_strict_curv": ("二阶段严格曲率模型", "data/releases/forest_stage2_strict_curv.pth"),
+    "forest_stage1_prior": ("一阶段先验（20 轮）", "data/releases/forest_stage1_prior.pth"),
+    "baseline_pcseg": ("对照基线：点云分割与航线扫图", "data/releases/baseline_pcseg_v3_u11700.pth"),
+    "baseline_clean": ("对照基线：清洁样本训练", "data/releases/baseline_clean_s2_u7200.pth"),
+    "baseline_hist": ("对照基线：历史二阶段训练", "data/releases/baseline_hist_s2_50k.pth"),
+    "forest_stage2_hybrid_u15k": ("推荐新版：Hybrid 反事实+曲率裕度 u15k",
+                                "runs/stage2_hybrid_cf_curv/u15000.pth"),
+    "forest_stage2_curv_only_u12k5": ("消融对照：仅曲率裕度 u12.5k",
+                                    "runs/stage2_abl_curv_only/u12500.pth"),
 }
 MODES = ("full", "uav_survey", "uav_survey_dynamic")
 WORLD_INFO, GRID_INFO = WORLD.cost_map_info(), GRID.cost_map_info()
@@ -577,7 +581,7 @@ class Engine:
         self.device = torch.device(device)
         self.dataset_root = Path(dataset_root).resolve()
         if model_paths is None:
-            model_paths = {key: ROOT / "data/releases" / filename for key, (_, filename) in MODELS.items()}
+            model_paths = {key: ROOT / filename for key, (_, filename) in MODELS.items()}
         self.paths = {key: path for key, path in model_paths.items() if path.is_file()}
         if not self.paths:
             raise RuntimeError("未找到已注册模型权重")
@@ -594,7 +598,7 @@ class Engine:
 
     def catalog(self):
         return dict(default_model_id=self.default_model,
-                    models=[dict(id=key, label=MODELS[key][0], checkpoint=f"data/releases/{MODELS[key][1]}")
+                    models=[dict(id=key, label=MODELS[key][0], checkpoint=MODELS[key][1])
                             for key in self.paths],
                     splits={split: list(paths) for split, paths in self.scenes.items()})
 

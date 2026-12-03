@@ -1,5 +1,6 @@
 """End-to-end Studio checks on the public val/train pcseg datasets."""
 import json
+from pathlib import Path
 from threading import Thread
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -16,6 +17,12 @@ MODELS = (
     "forest_stage2_main", "forest_stage2_balanced", "forest_stage2_strict_curv", "forest_stage1_prior",
     "baseline_pcseg", "baseline_clean", "baseline_hist",
 )
+OPTIONAL_MODELS = {
+    "forest_stage2_hybrid_u15k": ("推荐新版：Hybrid 反事实+曲率裕度 u15k",
+                                "runs/stage2_hybrid_cf_curv/u15000.pth"),
+    "forest_stage2_curv_only_u12k5": ("消融对照：仅曲率裕度 u12.5k",
+                                    "runs/stage2_abl_curv_only/u12500.pth"),
+}
 KEYS = dict(split="val", env="env000000")
 
 
@@ -67,7 +74,11 @@ def test_catalog_and_scene_whitelist(studio, sample):
         assert health["gpu_name"] and health["memory"]["total_mib"] > 0
     status, catalog = api(studio, "/api/catalog")
     assert status == 200 and catalog["default_model_id"] == MODELS[0]
-    assert [model["id"] for model in catalog["models"]] == list(MODELS)
+    repo = Path(__file__).resolve().parents[1]
+    optional = [dict(id=key, label=label, checkpoint=path)
+                for key, (label, path) in OPTIONAL_MODELS.items() if (repo / path).is_file()]
+    assert [model["id"] for model in catalog["models"][:len(MODELS)]] == list(MODELS)
+    assert catalog["models"][len(MODELS):] == optional
     assert set(catalog["splits"]) == {"val", "train"}
     assert all(names == [f"env{i:06d}" for i in range(100)] for names in catalog["splits"].values())
     for invalid in ("split=final&env=env000000", "split=val&env=..%2Fenv000000", "split=val&env=env000100"):
@@ -92,9 +103,8 @@ def test_model_catalog_utf8_labels(studio):
         catalog = json.loads(response.read().decode("utf-8"))
 
     mojibake = set("鏂鐑鍨鎺悎浣鍏涓婄熀鐨路�")
-    prefixes = ("二阶段", "一阶段先验", "对照基线")
+    prefixes = ("二阶段", "一阶段先验", "对照基线", "推荐新版", "消融对照")
     labels = [model["label"] for model in catalog["models"]]
-    assert len(labels) == len(MODELS)
     assert labels[0].startswith("二阶段主模型")
     for label in labels:
         assert label.startswith(prefixes)

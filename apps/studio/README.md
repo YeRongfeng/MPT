@@ -21,6 +21,8 @@ apps/studio/start_server.sh stop
 
 模型目录读取 `data/releases/` 内的七份发布权重，默认二阶段主模型是
 `forest_stage2_main.pth`。对照列表还包括均衡模型、严格曲率模型、一阶段先验和三份基线。
+本机的 `runs/` 权重存在时，也可选「推荐新版：Hybrid 反事实+曲率裕度 u15k」和
+「消融对照：仅曲率裕度 u12.5k」。Studio 直接读取这两份权重用于推理。
 
 ## 诊断口径
 
