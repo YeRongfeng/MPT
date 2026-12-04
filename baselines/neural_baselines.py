@@ -171,7 +171,8 @@ def _load_model(checkpoint, device):
 
 
 @torch.no_grad()
-def plan_neural_baseline(task, *, method, source_seed, device=None, checkpoint=None, count=1, eta=None):
+def plan_neural_baseline(task, *, method, source_seed, device=None, checkpoint=None, count=1, eta=None,
+                         prepare_inputs=None):
     family, name, nfe = METHODS[method]
     if count not in (1, 16) or (family == "det_spline_reg" and count != 1):
         raise ValueError("Expected K=1 or K=16 for generative methods, K=1 for deterministic regression")
@@ -187,10 +188,14 @@ def plan_neural_baseline(task, *, method, source_seed, device=None, checkpoint=N
     seed = int(source_seed) + int(task.path_id) * 1_000_003
     result = dict(input="canonical_visible_normals", nfe=nfe, num_candidates=count)
     try:
-        image, start, goal, world_start, world_goal, _ = _prepare_inputs(
-            model, metadata, device, task.visible_normals, task.mask, task.start, task.goal,
-            seed, visible_only=True,
-        )
+        if prepare_inputs is None:
+            image, start, goal, world_start, world_goal, _ = _prepare_inputs(
+                model, metadata, device, task.visible_normals, task.mask, task.start, task.goal,
+                seed, visible_only=True,
+            )
+        else:
+            seed = int(source_seed)
+            image, start, goal, world_start, world_goal = prepare_inputs(model, metadata, device)
     except ValueError as exc:
         if "lies in unknown or forbidden vehicle-center space" not in str(exc):
             raise
@@ -233,6 +238,8 @@ def plan_neural_baseline(task, *, method, source_seed, device=None, checkpoint=N
         result.update(endpoint_tangent_yaw=path[[0, -1], 2],
                       curvature=geometry["curvature"][index].cpu().numpy(),
                       curvature_audit=audit[index].cpu().numpy())
+    if device.type == "cuda":
+        torch.cuda.synchronize(device)
     return dict(result, found=found, path=path, expansions=count, failure_reason=reason,
                 gate_passed_count=gate_passed, setup_time_ms=setup_ms,
                 query_time_ms=(perf_counter() - started) * 1000)
