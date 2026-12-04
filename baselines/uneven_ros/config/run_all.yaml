@@ -24,7 +24,7 @@ kino_astar:
   collision_interval: 0.06
   oneshot_range: 1.0
   wheel_base: 0.26
-  max_steer: 0.5
+  max_steer: 0.394179
   max_vel: 0.5
   in_test: false
 
@@ -34,7 +34,7 @@ alm_traj_opt:
   max_vel: 0.5
   max_acc_lon: 5.0
   max_acc_lat: 10.0
-  max_kap: 2.1
+  max_kap: 1.6
   min_cxi: 0.8
   max_sig: 0.05
   use_scaling: true

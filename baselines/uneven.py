@@ -184,7 +184,7 @@ def _plan_uneven(task, mask_mode, mask_seed, p_mask, timeout_s, shared_map_cache
     if ros_master_port:
         env["ROS_MASTER_URI"] = f"http://localhost:{int(ros_master_port)}"
     env.setdefault("ROS_HOME", str(Path(tempfile.gettempdir()) / "mpt_uneven_ros"))
-    env["LD_LIBRARY_PATH"] = "/opt/ros/noetic/lib"
+    env.setdefault("LD_LIBRARY_PATH", "/opt/ros/noetic/lib")
     env["PATH"] = "/opt/ros/noetic/bin:/usr/bin:/bin"
     env["PYTHONPATH"] = "/opt/ros/noetic/lib/python3/dist-packages"
     env["CMAKE_PREFIX_PATH"] = f"{WORKSPACE / 'devel'}:/opt/ros/noetic"
