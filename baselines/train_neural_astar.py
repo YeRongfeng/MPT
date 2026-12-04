@@ -33,12 +33,11 @@ from baselines.neural_astar import (
 )
 from baselines.neural_astar_data import moore_labels, pcseg_training_mask
 from path_meanflow.perception.raster_inputs import erode_mask_for_vehicle, normalize_mask
-from path_meanflow.config import MAP_CONFIG, MAP_RESOLUTION, SAFETY_COST_CONFIG
+from path_meanflow.config import DEFAULT_SEED, MAP_CONFIG, MAP_RESOLUTION, SAFETY_COST_CONFIG
 from path_meanflow.perception.uav_survey import generate_survey_mask
 
 
 DEFAULT_DATASET_ROOT = Path("data/stage1_combined")
-DEFAULT_SEED = 20260821
 OFFICIAL_TRAIN_TMAX = 0.25
 MASK_SEED_SCHEDULE = "base_mask_seed + epoch + item * 1_000_003"
 

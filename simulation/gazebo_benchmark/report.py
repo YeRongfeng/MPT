@@ -11,8 +11,8 @@ import numpy as np
 from .smoke_runner import write_json
 
 
-PROFILES = ("legacy_loose", "strict_v1", "strict_v2", "cap_local")
-LABEL = dict(zip(PROFILES, ("legacy_loose", "strict_v1", "strict_v2", "CAP")))
+PROFILES = ("loose", "standard", "strict", "cap_local")
+LABEL = dict(zip(PROFILES, ("loose", "standard", "strict", "CAP")))
 REF = {"good_path": "good", "bad_path": "bad", "cap_path": "2D A*"}
 
 
@@ -28,7 +28,7 @@ def rank_profiles(results):
                              good_rmse_mean_m=float(np.mean(rmse)) if rmse else None,
                              good_rmse_max_m=max(rmse, default=None), spawned_bad_count=len(bad),
                              spawned_bad_arrivals=sum(m["arrived"] for m in bad))
-    legacy = ranking["legacy_loose"]
+    legacy = ranking["loose"]
     for name in PROFILES[1:3]:
         item = ranking[name]
         item["qualified"] = bool(item["good_arrivals"] == 3 and item["good_rmse_max_m"] <= .35
@@ -49,7 +49,7 @@ def plot_results(run, destination, manifest, results, strict):
     from matplotlib.lines import Line2D
     from matplotlib.patches import Circle, Rectangle
 
-    profiles = {"legacy_loose": "#c4511a", strict: "#1464a8", "cap_local": "#7c3b98"}
+    profiles = {"loose": "#c4511a", strict: "#1464a8", "cap_local": "#7c3b98"}
     tracks = {(r["task_id"], r["profile"], r["reference"]): r for r in results["trials"] if "metrics" in r}
     figure, panels = plt.subplots(1, 3, figsize=(15, 5.7), layout="constrained")
     attitude, axes = plt.subplots(2, 3, figsize=(15, 6.6), sharex="col", layout="constrained")
@@ -265,7 +265,7 @@ def write_report(run: Path, destination: Path):
         lines.append(f"| {name} | {row['good_arrivals']}/{row['good_count']} | {fmt(row['good_rmse_mean_m'])} / "
                      f"{fmt(row['good_rmse_max_m'])} | {row['spawned_bad_arrivals']}/{row['spawned_bad_count']} |")
     params = config["strict_teb"]["profiles"][strict]
-    legacy = rank["legacy_loose"]
+    legacy = rank["loose"]
     chosen = rank[strict]
     lines += ["", f"比较图采用 {strict}。该档 via-point 间距 {params['global_plan_viapoint_sep']} m，"
                   f"权重 {params['weight_viapoint']}，前视距离 {params['max_global_plan_lookahead_dist']} m。"

@@ -16,7 +16,7 @@ from scipy.ndimage import distance_transform_edt, label
 import torch
 
 from path_meanflow.physics.stability_map import STABILITY_MAP_SEMANTIC_VERSION
-from path_meanflow.inference.planner import CANONICALIZATION_SEMANTICS, load_inference_model
+from path_meanflow.inference.planner import load_inference_model
 from path_meanflow.inference.visible_gate import _select, _support_margin, sample_batch_candidates, score_visible_candidates
 from path_meanflow.geometry.canonical import canonicalize_map, canonicalize_pose, canonicalize_trajectory, decanonicalize_trajectory
 from path_meanflow.physics.auditor import trajectory_validity_metrics
@@ -25,7 +25,7 @@ from path_meanflow.physics.sampling import (
     _sample_cost_map_at_xy_yaw, _sample_mask, build_signed_mask_distance_map,
 )
 from path_meanflow.config import CANONICAL_MAP_CONFIG as GRID, MAP_CONFIG as WORLD, SAFETY_COST_CONFIG as SAFETY
-from path_meanflow.config import STABILITY_MAP_FILENAME
+from path_meanflow.config import DEFAULT_MASK_SEED, DEFAULT_SOURCE_SEED, STABILITY_MAP_FILENAME
 from path_meanflow.perception.raster_inputs import MASK_NOISE_SEED_OFFSET, MASK_NOISE_STD, build_masked_normal_input
 from path_meanflow.perception.raster_inputs import erode_mask_for_vehicle, forest_checkpoint_normals
 from path_meanflow.geometry.poses import normalize_poses
@@ -34,20 +34,15 @@ from path_meanflow.geometry.raster import crossed_cells_ok, polyline_cells, trav
 from path_meanflow.perception.uav_survey import _grid_centers, generate_survey_layers
 
 ROOT = Path(__file__).resolve().parents[2]
-DATA = (ROOT / "data/datasets/forest_20m_pcseg").resolve()
+DATA = WORLD.dataset_root
 SPLITS = ("val", "train")
 MODELS = {
-    "forest_stage2_main": ("二阶段主模型（10,000 次更新）", "data/releases/forest_stage2_main.pth"),
+    "forest_stage2_main": ("二阶段主模型", "data/releases/forest_stage2_main.pth"),
     "forest_stage2_balanced": ("二阶段均衡模型", "data/releases/forest_stage2_balanced.pth"),
     "forest_stage2_strict_curv": ("二阶段严格曲率模型", "data/releases/forest_stage2_strict_curv.pth"),
-    "forest_stage1_prior": ("一阶段先验（20 轮）", "data/releases/forest_stage1_prior.pth"),
-    "baseline_pcseg": ("对照基线：点云分割与航线扫图", "data/releases/baseline_pcseg_v3_u11700.pth"),
-    "baseline_clean": ("对照基线：清洁样本训练", "data/releases/baseline_clean_s2_u7200.pth"),
-    "baseline_hist": ("对照基线：历史二阶段训练", "data/releases/baseline_hist_s2_50k.pth"),
-    "forest_stage2_hybrid_u15k": ("推荐新版：Hybrid 反事实+曲率裕度 u15k",
-                                "runs/stage2_hybrid_cf_curv/u15000.pth"),
-    "forest_stage2_curv_only_u12k5": ("消融对照：仅曲率裕度 u12.5k",
-                                    "runs/stage2_abl_curv_only/u12500.pth"),
+    "forest_stage1_prior": ("一阶段先验", "data/releases/forest_stage1_prior.pth"),
+    "forest_stage2_hybrid": ("二阶段混合模型（反事实与曲率裕度）", "data/releases/forest_stage2_hybrid.pth"),
+    "forest_stage2_curvature_margin": ("二阶段消融（仅曲率裕度）", "data/releases/forest_stage2_curvature_margin.pth"),
 }
 MODES = ("full", "uav_survey", "uav_survey_dynamic")
 WORLD_INFO, GRID_INFO = WORLD.cost_map_info(), GRID.cost_map_info()
@@ -84,7 +79,7 @@ def raster(value, name, default=False):
         return np.full(WORLD.map_shape, default, dtype=bool)
     try:
         if isinstance(value, dict):
-            if value.get("encoding") != "u8-base64":
+            if value.get("encoding") != "step_8-base64":
                 raise ValueError("unknown raster encoding")
             value = np.frombuffer(base64.b64decode(value["data"], validate=True), dtype=np.uint8)
             value = value.reshape(WORLD.map_shape)
@@ -113,7 +108,7 @@ def obstacles(value):
 def encoded(values, *, byte=False, limits=False):
     image = np.asarray(values, dtype=np.uint8 if byte else "<f4")
     result = {
-        "encoding": "u8-base64" if byte else "f32le-base64",
+        "encoding": "step_8-base64" if byte else "f32le-base64",
         "shape": list(image.shape),
         "data": base64.b64encode(image.tobytes()).decode("ascii"),
     }
@@ -217,7 +212,7 @@ def observation_for(scene, start, goal, data):
     mode = data.get("mode", "full")
     if mode not in MODES:
         raise InputError("观测模式无效")
-    seed = number(data.get("mask_seed", 20260821), "mask_seed", 0, 2**53 - 1)
+    seed = number(data.get("mask_seed", DEFAULT_MASK_SEED), "mask_seed", 0, 2**53 - 1)
     given = data.get("uav_observation")
     manual_blind = raster(data.get("manual_blind"), "manual_blind")
     manual_extra = obstacles(data.get("extra_obstacles"))
@@ -596,11 +591,14 @@ class Engine:
         self.lock = threading.RLock()
         self._scene = lru_cache(maxsize=8)(self._read_scene)
 
-    def catalog(self):
+    def models(self):
         return dict(default_model_id=self.default_model,
                     models=[dict(id=key, label=MODELS[key][0], checkpoint=MODELS[key][1])
-                            for key in self.paths],
-                    splits={split: list(paths) for split, paths in self.scenes.items()})
+                            for key in self.paths])
+
+    def catalog(self):
+        return dict(self.models(), splits={split: list(paths) for split, paths in self.scenes.items()},
+                    source_seed=DEFAULT_SOURCE_SEED, mask_seed=DEFAULT_MASK_SEED)
 
     def health(self):
         cuda = self.device.type == "cuda"
@@ -665,8 +663,6 @@ class Engine:
                 if self.device.type == "cuda":
                     torch.cuda.empty_cache()
             model, checkpoint = load_inference_model(self.paths[key], "cpu")
-            if checkpoint.get("canonicalization_semantics") != CANONICALIZATION_SEMANTICS:
-                raise ValueError("所选模型与正式任务坐标系不兼容")
             noise_std = float(checkpoint.get("mask_noise_std", MASK_NOISE_STD))
             del checkpoint
             self.pool[key] = (model.to(self.device), noise_std)
@@ -687,7 +683,7 @@ class Engine:
             self._load(self.default_model)
         env = next(iter(self.scenes["val"]))
         scene = self.scene("val", env)
-        pair = random_poses(scene, np.ones(WORLD.map_shape, dtype=bool), 20260831, False)
+        pair = random_poses(scene, np.ones(WORLD.map_shape, dtype=bool), DEFAULT_SOURCE_SEED, False)
         self.generate(dict(split="val", env=env, start=pair["start"], goal=pair["goal"], k=16))
 
     def uav_mask(self, data):
@@ -746,8 +742,8 @@ class Engine:
         limit = data.get("curvature_limit", 1.6)
         if limit not in CURVATURE_LIMITS:
             raise InputError("曲率阈值须为 1.6 或 2.1 m⁻¹")
-        seed = number(data.get("source_seed", 20260831), "source_seed", 0, 2**53-1)
-        default_mask_seed = seed if data.get("mode", "full") == "full" else 20260821
+        seed = number(data.get("source_seed", DEFAULT_SOURCE_SEED), "source_seed", 0, 2**53-1)
+        default_mask_seed = seed if data.get("mode", "full") == "full" else DEFAULT_MASK_SEED
         mask_seed = number(data.get("mask_seed", default_mask_seed), "mask_seed", 0, 2**53-1)
         start, goal = self._poses(data)
         if not bool(inside_box(*start[:2]) and inside_box(*goal[:2])):

@@ -26,8 +26,7 @@ from path_meanflow.perception.raster_inputs import erode_mask_for_vehicle
 from path_meanflow.geometry.raster import polyline_cells
 
 
-SOURCE = ROOT / "data/forest_hab_15_9_9p1_yaw_v5_20261104"
-OUTPUT = ROOT / "data/forest_hab_15_9_9p1_yaw_v5_pcseg_20261201"
+OUTPUT = ROOT / "data/datasets/forest_dev"
 SPLITS = ("train", "val")
 
 
@@ -99,7 +98,7 @@ def build_environment(source, output, metadata, xyz):
         if entry.name in {"map.p", STABILITY_MAP_FILENAME}:
             continue
         if entry.is_dir():
-            (output / entry.name).symlink_to(entry.resolve(), target_is_directory=True)
+            shutil.copytree(entry, output / entry.name, copy_function=os.link)
         else:
             os.link(entry, output / entry.name)
     return {
@@ -149,7 +148,7 @@ def build(source, output):
         for entry in source.iterdir():
             if entry.name not in SPLITS:
                 if entry.is_dir():
-                    (staging / entry.name).symlink_to(entry.resolve(), target_is_directory=True)
+                    shutil.copytree(entry, staging / entry.name, copy_function=os.link)
                 else:
                     os.link(entry, staging / entry.name)
         summary = {}
@@ -182,7 +181,7 @@ def build(source, output):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", type=Path, default=SOURCE)
+    parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--output", type=Path, default=OUTPUT)
     args = parser.parse_args()
     print(json.dumps(build(args.source, args.output), indent=2))

@@ -16,6 +16,7 @@ from typing import Any, Dict, Iterable, List, Sequence
 
 import numpy as np
 
+from path_meanflow.config import DEFAULT_SOURCE_SEED
 from path_meanflow.config import MAP_CONFIG, MAP_RESOLUTION, SAFETY_COST_CONFIG
 from simulation.live_planning import (
     DEFAULT_STAGE2_CHECKPOINT,
@@ -535,7 +536,7 @@ def main() -> int:
     manifest_parser = subparsers.add_parser("manifest")
     manifest_parser.add_argument("--grid-cache", required=True)
     manifest_parser.add_argument("--count", type=int, default=20)
-    manifest_parser.add_argument("--seed", type=int, default=20260831)
+    manifest_parser.add_argument("--seed", type=int, default=DEFAULT_SOURCE_SEED)
     manifest_parser.add_argument("--min-distance-m", type=float, default=4.0)
     manifest_parser.add_argument("--max-distance-m", type=float, default=12.0)
     manifest_parser.add_argument("--boundary-margin-m", type=float, default=1.0)
@@ -547,7 +548,7 @@ def main() -> int:
     plan_parser.add_argument("--method", required=True, choices=METHODS)
     plan_parser.add_argument("--output-dir", required=True)
     plan_parser.add_argument("--checkpoint", default=str(DEFAULT_STAGE2_CHECKPOINT))
-    plan_parser.add_argument("--source-seed", type=int, default=20260831)
+    plan_parser.add_argument("--source-seed", type=int, default=DEFAULT_SOURCE_SEED)
     plan_parser.add_argument("--device", default=None)
     plan_parser.add_argument("--resume", action="store_true")
 

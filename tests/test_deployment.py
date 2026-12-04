@@ -139,7 +139,7 @@ def small_checkpoint(tmp_path_factory):
         torch.manual_seed(18)
         model = PathMeanFlowTransformer(**args)
     path = tmp_path_factory.mktemp("deployment") / "source.pth"
-    torch.save({"model_args": args, "model_state_dict": model.state_dict(),
+    torch.save({"domain": "forest", "model_args": args, "model_state_dict": model.state_dict(),
                 "optimizer_state_dict": {"state": {}}, "stage2_global_update": 7200,
                 "representation_semantic_version": PATH_REPRESENTATION_SEMANTIC_VERSION,
                 "canonicalization_semantics": CANONICALIZATION_SEMANTICS}, path)

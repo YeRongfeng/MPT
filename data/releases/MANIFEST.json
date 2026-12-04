@@ -1,0 +1,2379 @@
+{
+  "layout": "Release checkpoints are addressed by their file names in this directory.",
+  "protocol": {
+    "evidence": "frozen validation and controlled stress diagnostics",
+    "k": 16,
+    "split": "val",
+    "mask_gate_points": 598,
+    "analytic_curvature_points": 1001,
+    "gate_release_curvature_m_inv": 1.6,
+    "bare": "First frozen candidate",
+    "gate": "Visible Gate selection including fallbacks",
+    "oracle": "Per-metric success of any candidate in the same 16",
+    "gate_release": "Only permitted selections; precision uses the release denominator.",
+    "metrics": {
+      "obs": "physical obstacle clearance",
+      "forb": "obstacle and observation constraints",
+      "stab": "physical stability",
+      "F&S": "forb and stab",
+      "K1.6": "curvature cap 1.6 m^-1",
+      "K2.1": "curvature cap 2.1 m^-1",
+      "J1.6": "joint pass at cap 1.6 m^-1",
+      "J2.1": "joint pass at cap 2.1 m^-1"
+    },
+    "scenes": {
+      "A": {
+        "description": "pcseg UAV survey static",
+        "tasks": 1000
+      },
+      "B": {
+        "description": "pcseg UAV survey dynamic",
+        "tasks": 1000
+      },
+      "C": {
+        "description": "pcseg full observation",
+        "tasks": 100
+      },
+      "D": {
+        "description": "frozen synthetic dense lateral obstacle stress",
+        "tasks": 100
+      },
+      "E": {
+        "description": "flat-terrain circular obstacle stress",
+        "tasks": 30
+      }
+    }
+  },
+  "checkpoints": {
+    "forest_stage1_prior.pth": {
+      "role": "Stage 1 地形条件先验",
+      "source_path": "data/releases/forest_stage1_prior.pth",
+      "bytes": 610779164,
+      "sha256": "d742d014e4409489364e498c2d35af6f74e2095556f4d4406a34dfb5d23d46eb",
+      "update": null,
+      "epoch": 20,
+      "evidence": {
+        "source": "retained aggregate from the original development evaluation"
+      },
+      "scenes": {
+        "A": {
+          "tasks": 1000,
+          "gate_release_count": 149,
+          "gate_release_rate": 0.149,
+          "bare": {
+            "counts": {
+              "obs": 846,
+              "forb": 705,
+              "stab": 680,
+              "F&S": 568,
+              "K1.6": 86,
+              "K2.1": 335,
+              "J1.6": 56,
+              "J2.1": 232
+            },
+            "rates": {
+              "obs": 0.846,
+              "forb": 0.705,
+              "stab": 0.68,
+              "F&S": 0.568,
+              "K1.6": 0.086,
+              "K2.1": 0.335,
+              "J1.6": 0.056,
+              "J2.1": 0.232
+            }
+          },
+          "gate": {
+            "counts": {
+              "obs": 923,
+              "forb": 805,
+              "stab": 822,
+              "F&S": 724,
+              "K1.6": 164,
+              "K2.1": 604,
+              "J1.6": 147,
+              "J2.1": 539
+            },
+            "rates": {
+              "obs": 0.923,
+              "forb": 0.805,
+              "stab": 0.822,
+              "F&S": 0.724,
+              "K1.6": 0.164,
+              "K2.1": 0.604,
+              "J1.6": 0.147,
+              "J2.1": 0.539
+            }
+          },
+          "oracle": {
+            "counts": {
+              "obs": 954,
+              "forb": 808,
+              "stab": 888,
+              "F&S": 752,
+              "K1.6": 209,
+              "K2.1": 785,
+              "J1.6": 149,
+              "J2.1": 557
+            },
+            "rates": {
+              "obs": 0.954,
+              "forb": 0.808,
+              "stab": 0.888,
+              "F&S": 0.752,
+              "K1.6": 0.209,
+              "K2.1": 0.785,
+              "J1.6": 0.149,
+              "J2.1": 0.557
+            }
+          },
+          "gate_release": {
+            "obs": {
+              "count": 149,
+              "precision": 1.0,
+              "rate": 0.149
+            },
+            "forb": {
+              "count": 149,
+              "precision": 1.0,
+              "rate": 0.149
+            },
+            "stab": {
+              "count": 147,
+              "precision": 0.9865771812080537,
+              "rate": 0.147
+            },
+            "F&S": {
+              "count": 147,
+              "precision": 0.9865771812080537,
+              "rate": 0.147
+            },
+            "K1.6": {
+              "count": 149,
+              "precision": 1.0,
+              "rate": 0.149
+            },
+            "K2.1": {
+              "count": 149,
+              "precision": 1.0,
+              "rate": 0.149
+            },
+            "J1.6": {
+              "count": 147,
+              "precision": 0.9865771812080537,
+              "rate": 0.147
+            },
+            "J2.1": {
+              "count": 147,
+              "precision": 0.9865771812080537,
+              "rate": 0.147
+            }
+          }
+        },
+        "B": {
+          "tasks": 1000,
+          "gate_release_count": 111,
+          "gate_release_rate": 0.111,
+          "bare": {
+            "counts": {
+              "obs": 519,
+              "forb": 418,
+              "stab": 662,
+              "F&S": 348,
+              "K1.6": 77,
+              "K2.1": 285,
+              "J1.6": 30,
+              "J2.1": 121
+            },
+            "rates": {
+              "obs": 0.519,
+              "forb": 0.418,
+              "stab": 0.662,
+              "F&S": 0.348,
+              "K1.6": 0.077,
+              "K2.1": 0.285,
+              "J1.6": 0.03,
+              "J2.1": 0.121
+            }
+          },
+          "gate": {
+            "counts": {
+              "obs": 808,
+              "forb": 704,
+              "stab": 768,
+              "F&S": 618,
+              "K1.6": 128,
+              "K2.1": 486,
+              "J1.6": 111,
+              "J2.1": 404
+            },
+            "rates": {
+              "obs": 0.808,
+              "forb": 0.704,
+              "stab": 0.768,
+              "F&S": 0.618,
+              "K1.6": 0.128,
+              "K2.1": 0.486,
+              "J1.6": 0.111,
+              "J2.1": 0.404
+            }
+          },
+          "oracle": {
+            "counts": {
+              "obs": 853,
+              "forb": 710,
+              "stab": 891,
+              "F&S": 641,
+              "K1.6": 213,
+              "K2.1": 751,
+              "J1.6": 113,
+              "J2.1": 412
+            },
+            "rates": {
+              "obs": 0.853,
+              "forb": 0.71,
+              "stab": 0.891,
+              "F&S": 0.641,
+              "K1.6": 0.213,
+              "K2.1": 0.751,
+              "J1.6": 0.113,
+              "J2.1": 0.412
+            }
+          },
+          "gate_release": {
+            "obs": {
+              "count": 111,
+              "precision": 1.0,
+              "rate": 0.111
+            },
+            "forb": {
+              "count": 111,
+              "precision": 1.0,
+              "rate": 0.111
+            },
+            "stab": {
+              "count": 111,
+              "precision": 1.0,
+              "rate": 0.111
+            },
+            "F&S": {
+              "count": 111,
+              "precision": 1.0,
+              "rate": 0.111
+            },
+            "K1.6": {
+              "count": 111,
+              "precision": 1.0,
+              "rate": 0.111
+            },
+            "K2.1": {
+              "count": 111,
+              "precision": 1.0,
+              "rate": 0.111
+            },
+            "J1.6": {
+              "count": 111,
+              "precision": 1.0,
+              "rate": 0.111
+            },
+            "J2.1": {
+              "count": 111,
+              "precision": 1.0,
+              "rate": 0.111
+            }
+          }
+        },
+        "C": {
+          "tasks": 100,
+          "gate_release_count": 16,
+          "gate_release_rate": 0.16,
+          "bare": {
+            "counts": {
+              "obs": 89,
+              "forb": 89,
+              "stab": 78,
+              "F&S": 76,
+              "K1.6": 6,
+              "K2.1": 39,
+              "J1.6": 6,
+              "J2.1": 36
+            },
+            "rates": {
+              "obs": 0.89,
+              "forb": 0.89,
+              "stab": 0.78,
+              "F&S": 0.76,
+              "K1.6": 0.06,
+              "K2.1": 0.39,
+              "J1.6": 0.06,
+              "J2.1": 0.36
+            }
+          },
+          "gate": {
+            "counts": {
+              "obs": 96,
+              "forb": 96,
+              "stab": 96,
+              "F&S": 94,
+              "K1.6": 16,
+              "K2.1": 70,
+              "J1.6": 16,
+              "J2.1": 68
+            },
+            "rates": {
+              "obs": 0.96,
+              "forb": 0.96,
+              "stab": 0.96,
+              "F&S": 0.94,
+              "K1.6": 0.16,
+              "K2.1": 0.7,
+              "J1.6": 0.16,
+              "J2.1": 0.68
+            }
+          },
+          "oracle": {
+            "counts": {
+              "obs": 97,
+              "forb": 97,
+              "stab": 97,
+              "F&S": 96,
+              "K1.6": 18,
+              "K2.1": 83,
+              "J1.6": 16,
+              "J2.1": 68
+            },
+            "rates": {
+              "obs": 0.97,
+              "forb": 0.97,
+              "stab": 0.97,
+              "F&S": 0.96,
+              "K1.6": 0.18,
+              "K2.1": 0.83,
+              "J1.6": 0.16,
+              "J2.1": 0.68
+            }
+          },
+          "gate_release": {
+            "obs": {
+              "count": 16,
+              "precision": 1.0,
+              "rate": 0.16
+            },
+            "forb": {
+              "count": 16,
+              "precision": 1.0,
+              "rate": 0.16
+            },
+            "stab": {
+              "count": 16,
+              "precision": 1.0,
+              "rate": 0.16
+            },
+            "F&S": {
+              "count": 16,
+              "precision": 1.0,
+              "rate": 0.16
+            },
+            "K1.6": {
+              "count": 16,
+              "precision": 1.0,
+              "rate": 0.16
+            },
+            "K2.1": {
+              "count": 16,
+              "precision": 1.0,
+              "rate": 0.16
+            },
+            "J1.6": {
+              "count": 16,
+              "precision": 1.0,
+              "rate": 0.16
+            },
+            "J2.1": {
+              "count": 16,
+              "precision": 1.0,
+              "rate": 0.16
+            }
+          }
+        },
+        "D": {
+          "tasks": 100,
+          "gate_release_count": 5,
+          "gate_release_rate": 0.05,
+          "bare": {
+            "counts": {
+              "obs": 47,
+              "forb": 40,
+              "stab": 68,
+              "F&S": 30,
+              "K1.6": 2,
+              "K2.1": 25,
+              "J1.6": 0,
+              "J2.1": 12
+            },
+            "rates": {
+              "obs": 0.47,
+              "forb": 0.4,
+              "stab": 0.68,
+              "F&S": 0.3,
+              "K1.6": 0.02,
+              "K2.1": 0.25,
+              "J1.6": 0.0,
+              "J2.1": 0.12
+            }
+          },
+          "gate": {
+            "counts": {
+              "obs": 74,
+              "forb": 73,
+              "stab": 66,
+              "F&S": 58,
+              "K1.6": 5,
+              "K2.1": 43,
+              "J1.6": 5,
+              "J2.1": 38
+            },
+            "rates": {
+              "obs": 0.74,
+              "forb": 0.73,
+              "stab": 0.66,
+              "F&S": 0.58,
+              "K1.6": 0.05,
+              "K2.1": 0.43,
+              "J1.6": 0.05,
+              "J2.1": 0.38
+            }
+          },
+          "oracle": {
+            "counts": {
+              "obs": 84,
+              "forb": 73,
+              "stab": 91,
+              "F&S": 59,
+              "K1.6": 17,
+              "K2.1": 75,
+              "J1.6": 5,
+              "J2.1": 38
+            },
+            "rates": {
+              "obs": 0.84,
+              "forb": 0.73,
+              "stab": 0.91,
+              "F&S": 0.59,
+              "K1.6": 0.17,
+              "K2.1": 0.75,
+              "J1.6": 0.05,
+              "J2.1": 0.38
+            }
+          },
+          "gate_release": {
+            "obs": {
+              "count": 5,
+              "precision": 1.0,
+              "rate": 0.05
+            },
+            "forb": {
+              "count": 5,
+              "precision": 1.0,
+              "rate": 0.05
+            },
+            "stab": {
+              "count": 5,
+              "precision": 1.0,
+              "rate": 0.05
+            },
+            "F&S": {
+              "count": 5,
+              "precision": 1.0,
+              "rate": 0.05
+            },
+            "K1.6": {
+              "count": 5,
+              "precision": 1.0,
+              "rate": 0.05
+            },
+            "K2.1": {
+              "count": 5,
+              "precision": 1.0,
+              "rate": 0.05
+            },
+            "J1.6": {
+              "count": 5,
+              "precision": 1.0,
+              "rate": 0.05
+            },
+            "J2.1": {
+              "count": 5,
+              "precision": 1.0,
+              "rate": 0.05
+            }
+          }
+        },
+        "E": {
+          "tasks": 30,
+          "gate_release_count": 5,
+          "gate_release_rate": 0.16666666666666666,
+          "bare": {
+            "counts": {
+              "obs": 26,
+              "forb": 26,
+              "stab": 30,
+              "F&S": 26,
+              "K1.6": 2,
+              "K2.1": 4,
+              "J1.6": 2,
+              "J2.1": 3
+            },
+            "rates": {
+              "obs": 0.8666666666666667,
+              "forb": 0.8666666666666667,
+              "stab": 1.0,
+              "F&S": 0.8666666666666667,
+              "K1.6": 0.06666666666666667,
+              "K2.1": 0.13333333333333333,
+              "J1.6": 0.06666666666666667,
+              "J2.1": 0.1
+            }
+          },
+          "gate": {
+            "counts": {
+              "obs": 30,
+              "forb": 30,
+              "stab": 30,
+              "F&S": 30,
+              "K1.6": 5,
+              "K2.1": 23,
+              "J1.6": 5,
+              "J2.1": 23
+            },
+            "rates": {
+              "obs": 1.0,
+              "forb": 1.0,
+              "stab": 1.0,
+              "F&S": 1.0,
+              "K1.6": 0.16666666666666666,
+              "K2.1": 0.7666666666666667,
+              "J1.6": 0.16666666666666666,
+              "J2.1": 0.7666666666666667
+            }
+          },
+          "oracle": {
+            "counts": {
+              "obs": 30,
+              "forb": 30,
+              "stab": 30,
+              "F&S": 30,
+              "K1.6": 5,
+              "K2.1": 25,
+              "J1.6": 5,
+              "J2.1": 23
+            },
+            "rates": {
+              "obs": 1.0,
+              "forb": 1.0,
+              "stab": 1.0,
+              "F&S": 1.0,
+              "K1.6": 0.16666666666666666,
+              "K2.1": 0.8333333333333334,
+              "J1.6": 0.16666666666666666,
+              "J2.1": 0.7666666666666667
+            }
+          },
+          "gate_release": {
+            "obs": {
+              "count": 5,
+              "precision": 1.0,
+              "rate": 0.16666666666666666
+            },
+            "forb": {
+              "count": 5,
+              "precision": 1.0,
+              "rate": 0.16666666666666666
+            },
+            "stab": {
+              "count": 5,
+              "precision": 1.0,
+              "rate": 0.16666666666666666
+            },
+            "F&S": {
+              "count": 5,
+              "precision": 1.0,
+              "rate": 0.16666666666666666
+            },
+            "K1.6": {
+              "count": 5,
+              "precision": 1.0,
+              "rate": 0.16666666666666666
+            },
+            "K2.1": {
+              "count": 5,
+              "precision": 1.0,
+              "rate": 0.16666666666666666
+            },
+            "J1.6": {
+              "count": 5,
+              "precision": 1.0,
+              "rate": 0.16666666666666666
+            },
+            "J2.1": {
+              "count": 5,
+              "precision": 1.0,
+              "rate": 0.16666666666666666
+            }
+          }
+        }
+      }
+    },
+    "forest_stage2_main.pth": {
+      "role": "Stage 2 主模型",
+      "source_path": "data/releases/forest_stage2_main.pth",
+      "bytes": 203728468,
+      "sha256": "c96a43c20535acb55b675697fbd5da34b6bcf9f47cbe06fe469d067191d79616",
+      "update": 10000,
+      "epoch": null,
+      "evidence": {
+        "source": "retained aggregate from the original development evaluation"
+      },
+      "scenes": {
+        "A": {
+          "tasks": 1000,
+          "gate_release_count": 489,
+          "gate_release_rate": 0.489,
+          "bare": {
+            "counts": {
+              "obs": 892,
+              "forb": 741,
+              "stab": 752,
+              "F&S": 637,
+              "K1.6": 310,
+              "K2.1": 759,
+              "J1.6": 242,
+              "J2.1": 546
+            },
+            "rates": {
+              "obs": 0.892,
+              "forb": 0.741,
+              "stab": 0.752,
+              "F&S": 0.637,
+              "K1.6": 0.31,
+              "K2.1": 0.759,
+              "J1.6": 0.242,
+              "J2.1": 0.546
+            }
+          },
+          "gate": {
+            "counts": {
+              "obs": 924,
+              "forb": 787,
+              "stab": 817,
+              "F&S": 707,
+              "K1.6": 536,
+              "K2.1": 814,
+              "J1.6": 473,
+              "J2.1": 661
+            },
+            "rates": {
+              "obs": 0.924,
+              "forb": 0.787,
+              "stab": 0.817,
+              "F&S": 0.707,
+              "K1.6": 0.536,
+              "K2.1": 0.814,
+              "J1.6": 0.473,
+              "J2.1": 0.661
+            }
+          },
+          "oracle": {
+            "counts": {
+              "obs": 949,
+              "forb": 797,
+              "stab": 865,
+              "F&S": 732,
+              "K1.6": 639,
+              "K2.1": 911,
+              "J1.6": 484,
+              "J2.1": 686
+            },
+            "rates": {
+              "obs": 0.949,
+              "forb": 0.797,
+              "stab": 0.865,
+              "F&S": 0.732,
+              "K1.6": 0.639,
+              "K2.1": 0.911,
+              "J1.6": 0.484,
+              "J2.1": 0.686
+            }
+          },
+          "gate_release": {
+            "obs": {
+              "count": 485,
+              "precision": 0.9918200408997955,
+              "rate": 0.485
+            },
+            "forb": {
+              "count": 481,
+              "precision": 0.983640081799591,
+              "rate": 0.481
+            },
+            "stab": {
+              "count": 477,
+              "precision": 0.9754601226993865,
+              "rate": 0.477
+            },
+            "F&S": {
+              "count": 470,
+              "precision": 0.9611451942740287,
+              "rate": 0.47
+            },
+            "K1.6": {
+              "count": 489,
+              "precision": 1.0,
+              "rate": 0.489
+            },
+            "K2.1": {
+              "count": 489,
+              "precision": 1.0,
+              "rate": 0.489
+            },
+            "J1.6": {
+              "count": 470,
+              "precision": 0.9611451942740287,
+              "rate": 0.47
+            },
+            "J2.1": {
+              "count": 470,
+              "precision": 0.9611451942740287,
+              "rate": 0.47
+            }
+          }
+        },
+        "B": {
+          "tasks": 1000,
+          "gate_release_count": 343,
+          "gate_release_rate": 0.343,
+          "bare": {
+            "counts": {
+              "obs": 562,
+              "forb": 465,
+              "stab": 727,
+              "F&S": 398,
+              "K1.6": 279,
+              "K2.1": 728,
+              "J1.6": 145,
+              "J2.1": 340
+            },
+            "rates": {
+              "obs": 0.562,
+              "forb": 0.465,
+              "stab": 0.727,
+              "F&S": 0.398,
+              "K1.6": 0.279,
+              "K2.1": 0.728,
+              "J1.6": 0.145,
+              "J2.1": 0.34
+            }
+          },
+          "gate": {
+            "counts": {
+              "obs": 729,
+              "forb": 619,
+              "stab": 769,
+              "F&S": 541,
+              "K1.6": 435,
+              "K2.1": 766,
+              "J1.6": 327,
+              "J2.1": 489
+            },
+            "rates": {
+              "obs": 0.729,
+              "forb": 0.619,
+              "stab": 0.769,
+              "F&S": 0.541,
+              "K1.6": 0.435,
+              "K2.1": 0.766,
+              "J1.6": 0.327,
+              "J2.1": 0.489
+            }
+          },
+          "oracle": {
+            "counts": {
+              "obs": 768,
+              "forb": 629,
+              "stab": 856,
+              "F&S": 561,
+              "K1.6": 628,
+              "K2.1": 907,
+              "J1.6": 333,
+              "J2.1": 510
+            },
+            "rates": {
+              "obs": 0.768,
+              "forb": 0.629,
+              "stab": 0.856,
+              "F&S": 0.561,
+              "K1.6": 0.628,
+              "K2.1": 0.907,
+              "J1.6": 0.333,
+              "J2.1": 0.51
+            }
+          },
+          "gate_release": {
+            "obs": {
+              "count": 337,
+              "precision": 0.9825072886297376,
+              "rate": 0.337
+            },
+            "forb": {
+              "count": 335,
+              "precision": 0.9766763848396501,
+              "rate": 0.335
+            },
+            "stab": {
+              "count": 334,
+              "precision": 0.9737609329446064,
+              "rate": 0.334
+            },
+            "F&S": {
+              "count": 326,
+              "precision": 0.9504373177842566,
+              "rate": 0.326
+            },
+            "K1.6": {
+              "count": 343,
+              "precision": 1.0,
+              "rate": 0.343
+            },
+            "K2.1": {
+              "count": 343,
+              "precision": 1.0,
+              "rate": 0.343
+            },
+            "J1.6": {
+              "count": 326,
+              "precision": 0.9504373177842566,
+              "rate": 0.326
+            },
+            "J2.1": {
+              "count": 326,
+              "precision": 0.9504373177842566,
+              "rate": 0.326
+            }
+          }
+        },
+        "C": {
+          "tasks": 100,
+          "gate_release_count": 69,
+          "gate_release_rate": 0.69,
+          "bare": {
+            "counts": {
+              "obs": 92,
+              "forb": 92,
+              "stab": 87,
+              "F&S": 85,
+              "K1.6": 38,
+              "K2.1": 78,
+              "J1.6": 33,
+              "J2.1": 71
+            },
+            "rates": {
+              "obs": 0.92,
+              "forb": 0.92,
+              "stab": 0.87,
+              "F&S": 0.85,
+              "K1.6": 0.38,
+              "K2.1": 0.78,
+              "J1.6": 0.33,
+              "J2.1": 0.71
+            }
+          },
+          "gate": {
+            "counts": {
+              "obs": 97,
+              "forb": 97,
+              "stab": 92,
+              "F&S": 91,
+              "K1.6": 70,
+              "K2.1": 94,
+              "J1.6": 66,
+              "J2.1": 88
+            },
+            "rates": {
+              "obs": 0.97,
+              "forb": 0.97,
+              "stab": 0.92,
+              "F&S": 0.91,
+              "K1.6": 0.7,
+              "K2.1": 0.94,
+              "J1.6": 0.66,
+              "J2.1": 0.88
+            }
+          },
+          "oracle": {
+            "counts": {
+              "obs": 97,
+              "forb": 97,
+              "stab": 95,
+              "F&S": 94,
+              "K1.6": 73,
+              "K2.1": 95,
+              "J1.6": 67,
+              "J2.1": 90
+            },
+            "rates": {
+              "obs": 0.97,
+              "forb": 0.97,
+              "stab": 0.95,
+              "F&S": 0.94,
+              "K1.6": 0.73,
+              "K2.1": 0.95,
+              "J1.6": 0.67,
+              "J2.1": 0.9
+            }
+          },
+          "gate_release": {
+            "obs": {
+              "count": 68,
+              "precision": 0.9855072463768116,
+              "rate": 0.68
+            },
+            "forb": {
+              "count": 68,
+              "precision": 0.9855072463768116,
+              "rate": 0.68
+            },
+            "stab": {
+              "count": 67,
+              "precision": 0.9710144927536232,
+              "rate": 0.67
+            },
+            "F&S": {
+              "count": 66,
+              "precision": 0.9565217391304348,
+              "rate": 0.66
+            },
+            "K1.6": {
+              "count": 69,
+              "precision": 1.0,
+              "rate": 0.69
+            },
+            "K2.1": {
+              "count": 69,
+              "precision": 1.0,
+              "rate": 0.69
+            },
+            "J1.6": {
+              "count": 66,
+              "precision": 0.9565217391304348,
+              "rate": 0.66
+            },
+            "J2.1": {
+              "count": 66,
+              "precision": 0.9565217391304348,
+              "rate": 0.66
+            }
+          }
+        },
+        "D": {
+          "tasks": 100,
+          "gate_release_count": 34,
+          "gate_release_rate": 0.34,
+          "bare": {
+            "counts": {
+              "obs": 51,
+              "forb": 45,
+              "stab": 74,
+              "F&S": 38,
+              "K1.6": 28,
+              "K2.1": 71,
+              "J1.6": 12,
+              "J2.1": 34
+            },
+            "rates": {
+              "obs": 0.51,
+              "forb": 0.45,
+              "stab": 0.74,
+              "F&S": 0.38,
+              "K1.6": 0.28,
+              "K2.1": 0.71,
+              "J1.6": 0.12,
+              "J2.1": 0.34
+            }
+          },
+          "gate": {
+            "counts": {
+              "obs": 65,
+              "forb": 58,
+              "stab": 74,
+              "F&S": 49,
+              "K1.6": 46,
+              "K2.1": 76,
+              "J1.6": 34,
+              "J2.1": 47
+            },
+            "rates": {
+              "obs": 0.65,
+              "forb": 0.58,
+              "stab": 0.74,
+              "F&S": 0.49,
+              "K1.6": 0.46,
+              "K2.1": 0.76,
+              "J1.6": 0.34,
+              "J2.1": 0.47
+            }
+          },
+          "oracle": {
+            "counts": {
+              "obs": 69,
+              "forb": 59,
+              "stab": 91,
+              "F&S": 50,
+              "K1.6": 61,
+              "K2.1": 93,
+              "J1.6": 34,
+              "J2.1": 47
+            },
+            "rates": {
+              "obs": 0.69,
+              "forb": 0.59,
+              "stab": 0.91,
+              "F&S": 0.5,
+              "K1.6": 0.61,
+              "K2.1": 0.93,
+              "J1.6": 0.34,
+              "J2.1": 0.47
+            }
+          },
+          "gate_release": {
+            "obs": {
+              "count": 34,
+              "precision": 1.0,
+              "rate": 0.34
+            },
+            "forb": {
+              "count": 34,
+              "precision": 1.0,
+              "rate": 0.34
+            },
+            "stab": {
+              "count": 34,
+              "precision": 1.0,
+              "rate": 0.34
+            },
+            "F&S": {
+              "count": 34,
+              "precision": 1.0,
+              "rate": 0.34
+            },
+            "K1.6": {
+              "count": 34,
+              "precision": 1.0,
+              "rate": 0.34
+            },
+            "K2.1": {
+              "count": 34,
+              "precision": 1.0,
+              "rate": 0.34
+            },
+            "J1.6": {
+              "count": 34,
+              "precision": 1.0,
+              "rate": 0.34
+            },
+            "J2.1": {
+              "count": 34,
+              "precision": 1.0,
+              "rate": 0.34
+            }
+          }
+        },
+        "E": {
+          "tasks": 30,
+          "gate_release_count": 21,
+          "gate_release_rate": 0.7,
+          "bare": {
+            "counts": {
+              "obs": 30,
+              "forb": 30,
+              "stab": 30,
+              "F&S": 30,
+              "K1.6": 7,
+              "K2.1": 26,
+              "J1.6": 7,
+              "J2.1": 26
+            },
+            "rates": {
+              "obs": 1.0,
+              "forb": 1.0,
+              "stab": 1.0,
+              "F&S": 1.0,
+              "K1.6": 0.23333333333333334,
+              "K2.1": 0.8666666666666667,
+              "J1.6": 0.23333333333333334,
+              "J2.1": 0.8666666666666667
+            }
+          },
+          "gate": {
+            "counts": {
+              "obs": 30,
+              "forb": 30,
+              "stab": 30,
+              "F&S": 30,
+              "K1.6": 21,
+              "K2.1": 30,
+              "J1.6": 21,
+              "J2.1": 30
+            },
+            "rates": {
+              "obs": 1.0,
+              "forb": 1.0,
+              "stab": 1.0,
+              "F&S": 1.0,
+              "K1.6": 0.7,
+              "K2.1": 1.0,
+              "J1.6": 0.7,
+              "J2.1": 1.0
+            }
+          },
+          "oracle": {
+            "counts": {
+              "obs": 30,
+              "forb": 30,
+              "stab": 30,
+              "F&S": 30,
+              "K1.6": 21,
+              "K2.1": 30,
+              "J1.6": 21,
+              "J2.1": 30
+            },
+            "rates": {
+              "obs": 1.0,
+              "forb": 1.0,
+              "stab": 1.0,
+              "F&S": 1.0,
+              "K1.6": 0.7,
+              "K2.1": 1.0,
+              "J1.6": 0.7,
+              "J2.1": 1.0
+            }
+          },
+          "gate_release": {
+            "obs": {
+              "count": 21,
+              "precision": 1.0,
+              "rate": 0.7
+            },
+            "forb": {
+              "count": 21,
+              "precision": 1.0,
+              "rate": 0.7
+            },
+            "stab": {
+              "count": 21,
+              "precision": 1.0,
+              "rate": 0.7
+            },
+            "F&S": {
+              "count": 21,
+              "precision": 1.0,
+              "rate": 0.7
+            },
+            "K1.6": {
+              "count": 21,
+              "precision": 1.0,
+              "rate": 0.7
+            },
+            "K2.1": {
+              "count": 21,
+              "precision": 1.0,
+              "rate": 0.7
+            },
+            "J1.6": {
+              "count": 21,
+              "precision": 1.0,
+              "rate": 0.7
+            },
+            "J2.1": {
+              "count": 21,
+              "precision": 1.0,
+              "rate": 0.7
+            }
+          }
+        }
+      }
+    },
+    "forest_stage2_balanced.pth": {
+      "role": "Stage 2 均衡模型",
+      "source_path": "data/releases/forest_stage2_balanced.pth",
+      "bytes": 203729980,
+      "sha256": "3d3d68392784492a16bc71a9275b569aefb69867538f00a779cdab1b4df51606",
+      "update": 12500,
+      "epoch": null,
+      "evidence": {
+        "source": "retained aggregate from the original development evaluation"
+      },
+      "scenes": {
+        "A": {
+          "tasks": 1000,
+          "gate_release_count": 501,
+          "gate_release_rate": 0.501,
+          "bare": {
+            "counts": {
+              "obs": 888,
+              "forb": 738,
+              "stab": 769,
+              "F&S": 648,
+              "K1.6": 345,
+              "K2.1": 763,
+              "J1.6": 275,
+              "J2.1": 555
+            },
+            "rates": {
+              "obs": 0.888,
+              "forb": 0.738,
+              "stab": 0.769,
+              "F&S": 0.648,
+              "K1.6": 0.345,
+              "K2.1": 0.763,
+              "J1.6": 0.275,
+              "J2.1": 0.555
+            }
+          },
+          "gate": {
+            "counts": {
+              "obs": 919,
+              "forb": 790,
+              "stab": 822,
+              "F&S": 713,
+              "K1.6": 551,
+              "K2.1": 826,
+              "J1.6": 491,
+              "J2.1": 666
+            },
+            "rates": {
+              "obs": 0.919,
+              "forb": 0.79,
+              "stab": 0.822,
+              "F&S": 0.713,
+              "K1.6": 0.551,
+              "K2.1": 0.826,
+              "J1.6": 0.491,
+              "J2.1": 0.666
+            }
+          },
+          "oracle": {
+            "counts": {
+              "obs": 942,
+              "forb": 796,
+              "stab": 868,
+              "F&S": 737,
+              "K1.6": 654,
+              "K2.1": 909,
+              "J1.6": 501,
+              "J2.1": 689
+            },
+            "rates": {
+              "obs": 0.942,
+              "forb": 0.796,
+              "stab": 0.868,
+              "F&S": 0.737,
+              "K1.6": 0.654,
+              "K2.1": 0.909,
+              "J1.6": 0.501,
+              "J2.1": 0.689
+            }
+          },
+          "gate_release": {
+            "obs": {
+              "count": 498,
+              "precision": 0.9940119760479041,
+              "rate": 0.498
+            },
+            "forb": {
+              "count": 496,
+              "precision": 0.9900199600798403,
+              "rate": 0.496
+            },
+            "stab": {
+              "count": 493,
+              "precision": 0.9840319361277445,
+              "rate": 0.493
+            },
+            "F&S": {
+              "count": 488,
+              "precision": 0.9740518962075848,
+              "rate": 0.488
+            },
+            "K1.6": {
+              "count": 501,
+              "precision": 1.0,
+              "rate": 0.501
+            },
+            "K2.1": {
+              "count": 501,
+              "precision": 1.0,
+              "rate": 0.501
+            },
+            "J1.6": {
+              "count": 488,
+              "precision": 0.9740518962075848,
+              "rate": 0.488
+            },
+            "J2.1": {
+              "count": 488,
+              "precision": 0.9740518962075848,
+              "rate": 0.488
+            }
+          }
+        },
+        "B": {
+          "tasks": 1000,
+          "gate_release_count": 345,
+          "gate_release_rate": 0.345,
+          "bare": {
+            "counts": {
+              "obs": 571,
+              "forb": 475,
+              "stab": 740,
+              "F&S": 411,
+              "K1.6": 305,
+              "K2.1": 740,
+              "J1.6": 154,
+              "J2.1": 353
+            },
+            "rates": {
+              "obs": 0.571,
+              "forb": 0.475,
+              "stab": 0.74,
+              "F&S": 0.411,
+              "K1.6": 0.305,
+              "K2.1": 0.74,
+              "J1.6": 0.154,
+              "J2.1": 0.353
+            }
+          },
+          "gate": {
+            "counts": {
+              "obs": 713,
+              "forb": 606,
+              "stab": 765,
+              "F&S": 528,
+              "K1.6": 447,
+              "K2.1": 782,
+              "J1.6": 330,
+              "J2.1": 486
+            },
+            "rates": {
+              "obs": 0.713,
+              "forb": 0.606,
+              "stab": 0.765,
+              "F&S": 0.528,
+              "K1.6": 0.447,
+              "K2.1": 0.782,
+              "J1.6": 0.33,
+              "J2.1": 0.486
+            }
+          },
+          "oracle": {
+            "counts": {
+              "obs": 741,
+              "forb": 609,
+              "stab": 852,
+              "F&S": 544,
+              "K1.6": 644,
+              "K2.1": 908,
+              "J1.6": 336,
+              "J2.1": 501
+            },
+            "rates": {
+              "obs": 0.741,
+              "forb": 0.609,
+              "stab": 0.852,
+              "F&S": 0.544,
+              "K1.6": 0.644,
+              "K2.1": 0.908,
+              "J1.6": 0.336,
+              "J2.1": 0.501
+            }
+          },
+          "gate_release": {
+            "obs": {
+              "count": 342,
+              "precision": 0.991304347826087,
+              "rate": 0.342
+            },
+            "forb": {
+              "count": 341,
+              "precision": 0.9884057971014493,
+              "rate": 0.341
+            },
+            "stab": {
+              "count": 332,
+              "precision": 0.9623188405797102,
+              "rate": 0.332
+            },
+            "F&S": {
+              "count": 329,
+              "precision": 0.9536231884057971,
+              "rate": 0.329
+            },
+            "K1.6": {
+              "count": 345,
+              "precision": 1.0,
+              "rate": 0.345
+            },
+            "K2.1": {
+              "count": 345,
+              "precision": 1.0,
+              "rate": 0.345
+            },
+            "J1.6": {
+              "count": 329,
+              "precision": 0.9536231884057971,
+              "rate": 0.329
+            },
+            "J2.1": {
+              "count": 329,
+              "precision": 0.9536231884057971,
+              "rate": 0.329
+            }
+          }
+        },
+        "C": {
+          "tasks": 100,
+          "gate_release_count": 70,
+          "gate_release_rate": 0.7,
+          "bare": {
+            "counts": {
+              "obs": 92,
+              "forb": 92,
+              "stab": 86,
+              "F&S": 84,
+              "K1.6": 43,
+              "K2.1": 79,
+              "J1.6": 36,
+              "J2.1": 69
+            },
+            "rates": {
+              "obs": 0.92,
+              "forb": 0.92,
+              "stab": 0.86,
+              "F&S": 0.84,
+              "K1.6": 0.43,
+              "K2.1": 0.79,
+              "J1.6": 0.36,
+              "J2.1": 0.69
+            }
+          },
+          "gate": {
+            "counts": {
+              "obs": 95,
+              "forb": 95,
+              "stab": 92,
+              "F&S": 90,
+              "K1.6": 71,
+              "K2.1": 93,
+              "J1.6": 66,
+              "J2.1": 86
+            },
+            "rates": {
+              "obs": 0.95,
+              "forb": 0.95,
+              "stab": 0.92,
+              "F&S": 0.9,
+              "K1.6": 0.71,
+              "K2.1": 0.93,
+              "J1.6": 0.66,
+              "J2.1": 0.86
+            }
+          },
+          "oracle": {
+            "counts": {
+              "obs": 96,
+              "forb": 96,
+              "stab": 95,
+              "F&S": 94,
+              "K1.6": 75,
+              "K2.1": 95,
+              "J1.6": 68,
+              "J2.1": 90
+            },
+            "rates": {
+              "obs": 0.96,
+              "forb": 0.96,
+              "stab": 0.95,
+              "F&S": 0.94,
+              "K1.6": 0.75,
+              "K2.1": 0.95,
+              "J1.6": 0.68,
+              "J2.1": 0.9
+            }
+          },
+          "gate_release": {
+            "obs": {
+              "count": 68,
+              "precision": 0.9714285714285714,
+              "rate": 0.68
+            },
+            "forb": {
+              "count": 68,
+              "precision": 0.9714285714285714,
+              "rate": 0.68
+            },
+            "stab": {
+              "count": 68,
+              "precision": 0.9714285714285714,
+              "rate": 0.68
+            },
+            "F&S": {
+              "count": 66,
+              "precision": 0.9428571428571428,
+              "rate": 0.66
+            },
+            "K1.6": {
+              "count": 70,
+              "precision": 1.0,
+              "rate": 0.7
+            },
+            "K2.1": {
+              "count": 70,
+              "precision": 1.0,
+              "rate": 0.7
+            },
+            "J1.6": {
+              "count": 66,
+              "precision": 0.9428571428571428,
+              "rate": 0.66
+            },
+            "J2.1": {
+              "count": 66,
+              "precision": 0.9428571428571428,
+              "rate": 0.66
+            }
+          }
+        },
+        "D": {
+          "tasks": 100,
+          "gate_release_count": 33,
+          "gate_release_rate": 0.33,
+          "bare": {
+            "counts": {
+              "obs": 52,
+              "forb": 46,
+              "stab": 75,
+              "F&S": 39,
+              "K1.6": 29,
+              "K2.1": 74,
+              "J1.6": 13,
+              "J2.1": 36
+            },
+            "rates": {
+              "obs": 0.52,
+              "forb": 0.46,
+              "stab": 0.75,
+              "F&S": 0.39,
+              "K1.6": 0.29,
+              "K2.1": 0.74,
+              "J1.6": 0.13,
+              "J2.1": 0.36
+            }
+          },
+          "gate": {
+            "counts": {
+              "obs": 62,
+              "forb": 56,
+              "stab": 76,
+              "F&S": 47,
+              "K1.6": 48,
+              "K2.1": 77,
+              "J1.6": 33,
+              "J2.1": 45
+            },
+            "rates": {
+              "obs": 0.62,
+              "forb": 0.56,
+              "stab": 0.76,
+              "F&S": 0.47,
+              "K1.6": 0.48,
+              "K2.1": 0.77,
+              "J1.6": 0.33,
+              "J2.1": 0.45
+            }
+          },
+          "oracle": {
+            "counts": {
+              "obs": 65,
+              "forb": 56,
+              "stab": 88,
+              "F&S": 47,
+              "K1.6": 62,
+              "K2.1": 93,
+              "J1.6": 33,
+              "J2.1": 45
+            },
+            "rates": {
+              "obs": 0.65,
+              "forb": 0.56,
+              "stab": 0.88,
+              "F&S": 0.47,
+              "K1.6": 0.62,
+              "K2.1": 0.93,
+              "J1.6": 0.33,
+              "J2.1": 0.45
+            }
+          },
+          "gate_release": {
+            "obs": {
+              "count": 33,
+              "precision": 1.0,
+              "rate": 0.33
+            },
+            "forb": {
+              "count": 33,
+              "precision": 1.0,
+              "rate": 0.33
+            },
+            "stab": {
+              "count": 33,
+              "precision": 1.0,
+              "rate": 0.33
+            },
+            "F&S": {
+              "count": 33,
+              "precision": 1.0,
+              "rate": 0.33
+            },
+            "K1.6": {
+              "count": 33,
+              "precision": 1.0,
+              "rate": 0.33
+            },
+            "K2.1": {
+              "count": 33,
+              "precision": 1.0,
+              "rate": 0.33
+            },
+            "J1.6": {
+              "count": 33,
+              "precision": 1.0,
+              "rate": 0.33
+            },
+            "J2.1": {
+              "count": 33,
+              "precision": 1.0,
+              "rate": 0.33
+            }
+          }
+        },
+        "E": {
+          "tasks": 30,
+          "gate_release_count": 22,
+          "gate_release_rate": 0.7333333333333333,
+          "bare": {
+            "counts": {
+              "obs": 29,
+              "forb": 29,
+              "stab": 30,
+              "F&S": 29,
+              "K1.6": 10,
+              "K2.1": 28,
+              "J1.6": 10,
+              "J2.1": 28
+            },
+            "rates": {
+              "obs": 0.9666666666666667,
+              "forb": 0.9666666666666667,
+              "stab": 1.0,
+              "F&S": 0.9666666666666667,
+              "K1.6": 0.3333333333333333,
+              "K2.1": 0.9333333333333333,
+              "J1.6": 0.3333333333333333,
+              "J2.1": 0.9333333333333333
+            }
+          },
+          "gate": {
+            "counts": {
+              "obs": 30,
+              "forb": 30,
+              "stab": 30,
+              "F&S": 30,
+              "K1.6": 22,
+              "K2.1": 30,
+              "J1.6": 22,
+              "J2.1": 30
+            },
+            "rates": {
+              "obs": 1.0,
+              "forb": 1.0,
+              "stab": 1.0,
+              "F&S": 1.0,
+              "K1.6": 0.7333333333333333,
+              "K2.1": 1.0,
+              "J1.6": 0.7333333333333333,
+              "J2.1": 1.0
+            }
+          },
+          "oracle": {
+            "counts": {
+              "obs": 30,
+              "forb": 30,
+              "stab": 30,
+              "F&S": 30,
+              "K1.6": 22,
+              "K2.1": 30,
+              "J1.6": 22,
+              "J2.1": 30
+            },
+            "rates": {
+              "obs": 1.0,
+              "forb": 1.0,
+              "stab": 1.0,
+              "F&S": 1.0,
+              "K1.6": 0.7333333333333333,
+              "K2.1": 1.0,
+              "J1.6": 0.7333333333333333,
+              "J2.1": 1.0
+            }
+          },
+          "gate_release": {
+            "obs": {
+              "count": 22,
+              "precision": 1.0,
+              "rate": 0.7333333333333333
+            },
+            "forb": {
+              "count": 22,
+              "precision": 1.0,
+              "rate": 0.7333333333333333
+            },
+            "stab": {
+              "count": 22,
+              "precision": 1.0,
+              "rate": 0.7333333333333333
+            },
+            "F&S": {
+              "count": 22,
+              "precision": 1.0,
+              "rate": 0.7333333333333333
+            },
+            "K1.6": {
+              "count": 22,
+              "precision": 1.0,
+              "rate": 0.7333333333333333
+            },
+            "K2.1": {
+              "count": 22,
+              "precision": 1.0,
+              "rate": 0.7333333333333333
+            },
+            "J1.6": {
+              "count": 22,
+              "precision": 1.0,
+              "rate": 0.7333333333333333
+            },
+            "J2.1": {
+              "count": 22,
+              "precision": 1.0,
+              "rate": 0.7333333333333333
+            }
+          }
+        }
+      }
+    },
+    "forest_stage2_strict_curv.pth": {
+      "role": "Stage 2 严格曲率模型",
+      "source_path": "data/releases/forest_stage2_strict_curv.pth",
+      "bytes": 203730586,
+      "sha256": "a0e8150c792ac528fcca95c147e55636757ef14c0d234961fd1cfde7de37e575",
+      "update": 15000,
+      "epoch": null,
+      "evidence": {
+        "source": "retained aggregate from the original development evaluation"
+      },
+      "scenes": {
+        "A": {
+          "tasks": 1000,
+          "gate_release_count": 518,
+          "gate_release_rate": 0.518,
+          "bare": {
+            "counts": {
+              "obs": 888,
+              "forb": 737,
+              "stab": 766,
+              "F&S": 643,
+              "K1.6": 342,
+              "K2.1": 770,
+              "J1.6": 270,
+              "J2.1": 556
+            },
+            "rates": {
+              "obs": 0.888,
+              "forb": 0.737,
+              "stab": 0.766,
+              "F&S": 0.643,
+              "K1.6": 0.342,
+              "K2.1": 0.77,
+              "J1.6": 0.27,
+              "J2.1": 0.556
+            }
+          },
+          "gate": {
+            "counts": {
+              "obs": 922,
+              "forb": 790,
+              "stab": 822,
+              "F&S": 708,
+              "K1.6": 567,
+              "K2.1": 829,
+              "J1.6": 504,
+              "J2.1": 664
+            },
+            "rates": {
+              "obs": 0.922,
+              "forb": 0.79,
+              "stab": 0.822,
+              "F&S": 0.708,
+              "K1.6": 0.567,
+              "K2.1": 0.829,
+              "J1.6": 0.504,
+              "J2.1": 0.664
+            }
+          },
+          "oracle": {
+            "counts": {
+              "obs": 942,
+              "forb": 795,
+              "stab": 865,
+              "F&S": 730,
+              "K1.6": 669,
+              "K2.1": 918,
+              "J1.6": 515,
+              "J2.1": 685
+            },
+            "rates": {
+              "obs": 0.942,
+              "forb": 0.795,
+              "stab": 0.865,
+              "F&S": 0.73,
+              "K1.6": 0.669,
+              "K2.1": 0.918,
+              "J1.6": 0.515,
+              "J2.1": 0.685
+            }
+          },
+          "gate_release": {
+            "obs": {
+              "count": 516,
+              "precision": 0.9961389961389961,
+              "rate": 0.516
+            },
+            "forb": {
+              "count": 513,
+              "precision": 0.9903474903474904,
+              "rate": 0.513
+            },
+            "stab": {
+              "count": 508,
+              "precision": 0.9806949806949807,
+              "rate": 0.508
+            },
+            "F&S": {
+              "count": 503,
+              "precision": 0.971042471042471,
+              "rate": 0.503
+            },
+            "K1.6": {
+              "count": 518,
+              "precision": 1.0,
+              "rate": 0.518
+            },
+            "K2.1": {
+              "count": 518,
+              "precision": 1.0,
+              "rate": 0.518
+            },
+            "J1.6": {
+              "count": 503,
+              "precision": 0.971042471042471,
+              "rate": 0.503
+            },
+            "J2.1": {
+              "count": 503,
+              "precision": 0.971042471042471,
+              "rate": 0.503
+            }
+          }
+        },
+        "B": {
+          "tasks": 1000,
+          "gate_release_count": 347,
+          "gate_release_rate": 0.347,
+          "bare": {
+            "counts": {
+              "obs": 571,
+              "forb": 477,
+              "stab": 734,
+              "F&S": 408,
+              "K1.6": 308,
+              "K2.1": 747,
+              "J1.6": 161,
+              "J2.1": 347
+            },
+            "rates": {
+              "obs": 0.571,
+              "forb": 0.477,
+              "stab": 0.734,
+              "F&S": 0.408,
+              "K1.6": 0.308,
+              "K2.1": 0.747,
+              "J1.6": 0.161,
+              "J2.1": 0.347
+            }
+          },
+          "gate": {
+            "counts": {
+              "obs": 705,
+              "forb": 596,
+              "stab": 767,
+              "F&S": 526,
+              "K1.6": 468,
+              "K2.1": 785,
+              "J1.6": 335,
+              "J2.1": 479
+            },
+            "rates": {
+              "obs": 0.705,
+              "forb": 0.596,
+              "stab": 0.767,
+              "F&S": 0.526,
+              "K1.6": 0.468,
+              "K2.1": 0.785,
+              "J1.6": 0.335,
+              "J2.1": 0.479
+            }
+          },
+          "oracle": {
+            "counts": {
+              "obs": 735,
+              "forb": 602,
+              "stab": 844,
+              "F&S": 545,
+              "K1.6": 642,
+              "K2.1": 909,
+              "J1.6": 342,
+              "J2.1": 497
+            },
+            "rates": {
+              "obs": 0.735,
+              "forb": 0.602,
+              "stab": 0.844,
+              "F&S": 0.545,
+              "K1.6": 0.642,
+              "K2.1": 0.909,
+              "J1.6": 0.342,
+              "J2.1": 0.497
+            }
+          },
+          "gate_release": {
+            "obs": {
+              "count": 342,
+              "precision": 0.9855907780979827,
+              "rate": 0.342
+            },
+            "forb": {
+              "count": 341,
+              "precision": 0.9827089337175793,
+              "rate": 0.341
+            },
+            "stab": {
+              "count": 339,
+              "precision": 0.9769452449567724,
+              "rate": 0.339
+            },
+            "F&S": {
+              "count": 333,
+              "precision": 0.9596541786743515,
+              "rate": 0.333
+            },
+            "K1.6": {
+              "count": 347,
+              "precision": 1.0,
+              "rate": 0.347
+            },
+            "K2.1": {
+              "count": 347,
+              "precision": 1.0,
+              "rate": 0.347
+            },
+            "J1.6": {
+              "count": 333,
+              "precision": 0.9596541786743515,
+              "rate": 0.333
+            },
+            "J2.1": {
+              "count": 333,
+              "precision": 0.9596541786743515,
+              "rate": 0.333
+            }
+          }
+        },
+        "C": {
+          "tasks": 100,
+          "gate_release_count": 74,
+          "gate_release_rate": 0.74,
+          "bare": {
+            "counts": {
+              "obs": 93,
+              "forb": 93,
+              "stab": 86,
+              "F&S": 84,
+              "K1.6": 47,
+              "K2.1": 81,
+              "J1.6": 40,
+              "J2.1": 71
+            },
+            "rates": {
+              "obs": 0.93,
+              "forb": 0.93,
+              "stab": 0.86,
+              "F&S": 0.84,
+              "K1.6": 0.47,
+              "K2.1": 0.81,
+              "J1.6": 0.4,
+              "J2.1": 0.71
+            }
+          },
+          "gate": {
+            "counts": {
+              "obs": 96,
+              "forb": 96,
+              "stab": 93,
+              "F&S": 92,
+              "K1.6": 74,
+              "K2.1": 92,
+              "J1.6": 72,
+              "J2.1": 87
+            },
+            "rates": {
+              "obs": 0.96,
+              "forb": 0.96,
+              "stab": 0.93,
+              "F&S": 0.92,
+              "K1.6": 0.74,
+              "K2.1": 0.92,
+              "J1.6": 0.72,
+              "J2.1": 0.87
+            }
+          },
+          "oracle": {
+            "counts": {
+              "obs": 96,
+              "forb": 96,
+              "stab": 94,
+              "F&S": 93,
+              "K1.6": 76,
+              "K2.1": 95,
+              "J1.6": 72,
+              "J2.1": 89
+            },
+            "rates": {
+              "obs": 0.96,
+              "forb": 0.96,
+              "stab": 0.94,
+              "F&S": 0.93,
+              "K1.6": 0.76,
+              "K2.1": 0.95,
+              "J1.6": 0.72,
+              "J2.1": 0.89
+            }
+          },
+          "gate_release": {
+            "obs": {
+              "count": 73,
+              "precision": 0.9864864864864865,
+              "rate": 0.73
+            },
+            "forb": {
+              "count": 73,
+              "precision": 0.9864864864864865,
+              "rate": 0.73
+            },
+            "stab": {
+              "count": 73,
+              "precision": 0.9864864864864865,
+              "rate": 0.73
+            },
+            "F&S": {
+              "count": 72,
+              "precision": 0.972972972972973,
+              "rate": 0.72
+            },
+            "K1.6": {
+              "count": 74,
+              "precision": 1.0,
+              "rate": 0.74
+            },
+            "K2.1": {
+              "count": 74,
+              "precision": 1.0,
+              "rate": 0.74
+            },
+            "J1.6": {
+              "count": 72,
+              "precision": 0.972972972972973,
+              "rate": 0.72
+            },
+            "J2.1": {
+              "count": 72,
+              "precision": 0.972972972972973,
+              "rate": 0.72
+            }
+          }
+        },
+        "D": {
+          "tasks": 100,
+          "gate_release_count": 33,
+          "gate_release_rate": 0.33,
+          "bare": {
+            "counts": {
+              "obs": 51,
+              "forb": 44,
+              "stab": 73,
+              "F&S": 38,
+              "K1.6": 29,
+              "K2.1": 73,
+              "J1.6": 12,
+              "J2.1": 33
+            },
+            "rates": {
+              "obs": 0.51,
+              "forb": 0.44,
+              "stab": 0.73,
+              "F&S": 0.38,
+              "K1.6": 0.29,
+              "K2.1": 0.73,
+              "J1.6": 0.12,
+              "J2.1": 0.33
+            }
+          },
+          "gate": {
+            "counts": {
+              "obs": 57,
+              "forb": 51,
+              "stab": 75,
+              "F&S": 45,
+              "K1.6": 46,
+              "K2.1": 75,
+              "J1.6": 33,
+              "J2.1": 43
+            },
+            "rates": {
+              "obs": 0.57,
+              "forb": 0.51,
+              "stab": 0.75,
+              "F&S": 0.45,
+              "K1.6": 0.46,
+              "K2.1": 0.75,
+              "J1.6": 0.33,
+              "J2.1": 0.43
+            }
+          },
+          "oracle": {
+            "counts": {
+              "obs": 61,
+              "forb": 52,
+              "stab": 88,
+              "F&S": 45,
+              "K1.6": 62,
+              "K2.1": 91,
+              "J1.6": 33,
+              "J2.1": 43
+            },
+            "rates": {
+              "obs": 0.61,
+              "forb": 0.52,
+              "stab": 0.88,
+              "F&S": 0.45,
+              "K1.6": 0.62,
+              "K2.1": 0.91,
+              "J1.6": 0.33,
+              "J2.1": 0.43
+            }
+          },
+          "gate_release": {
+            "obs": {
+              "count": 33,
+              "precision": 1.0,
+              "rate": 0.33
+            },
+            "forb": {
+              "count": 33,
+              "precision": 1.0,
+              "rate": 0.33
+            },
+            "stab": {
+              "count": 33,
+              "precision": 1.0,
+              "rate": 0.33
+            },
+            "F&S": {
+              "count": 33,
+              "precision": 1.0,
+              "rate": 0.33
+            },
+            "K1.6": {
+              "count": 33,
+              "precision": 1.0,
+              "rate": 0.33
+            },
+            "K2.1": {
+              "count": 33,
+              "precision": 1.0,
+              "rate": 0.33
+            },
+            "J1.6": {
+              "count": 33,
+              "precision": 1.0,
+              "rate": 0.33
+            },
+            "J2.1": {
+              "count": 33,
+              "precision": 1.0,
+              "rate": 0.33
+            }
+          }
+        },
+        "E": {
+          "tasks": 30,
+          "gate_release_count": 21,
+          "gate_release_rate": 0.7,
+          "bare": {
+            "counts": {
+              "obs": 29,
+              "forb": 28,
+              "stab": 30,
+              "F&S": 28,
+              "K1.6": 8,
+              "K2.1": 27,
+              "J1.6": 8,
+              "J2.1": 27
+            },
+            "rates": {
+              "obs": 0.9666666666666667,
+              "forb": 0.9333333333333333,
+              "stab": 1.0,
+              "F&S": 0.9333333333333333,
+              "K1.6": 0.26666666666666666,
+              "K2.1": 0.9,
+              "J1.6": 0.26666666666666666,
+              "J2.1": 0.9
+            }
+          },
+          "gate": {
+            "counts": {
+              "obs": 30,
+              "forb": 30,
+              "stab": 30,
+              "F&S": 30,
+              "K1.6": 21,
+              "K2.1": 30,
+              "J1.6": 21,
+              "J2.1": 30
+            },
+            "rates": {
+              "obs": 1.0,
+              "forb": 1.0,
+              "stab": 1.0,
+              "F&S": 1.0,
+              "K1.6": 0.7,
+              "K2.1": 1.0,
+              "J1.6": 0.7,
+              "J2.1": 1.0
+            }
+          },
+          "oracle": {
+            "counts": {
+              "obs": 30,
+              "forb": 30,
+              "stab": 30,
+              "F&S": 30,
+              "K1.6": 22,
+              "K2.1": 30,
+              "J1.6": 21,
+              "J2.1": 30
+            },
+            "rates": {
+              "obs": 1.0,
+              "forb": 1.0,
+              "stab": 1.0,
+              "F&S": 1.0,
+              "K1.6": 0.7333333333333333,
+              "K2.1": 1.0,
+              "J1.6": 0.7,
+              "J2.1": 1.0
+            }
+          },
+          "gate_release": {
+            "obs": {
+              "count": 21,
+              "precision": 1.0,
+              "rate": 0.7
+            },
+            "forb": {
+              "count": 21,
+              "precision": 1.0,
+              "rate": 0.7
+            },
+            "stab": {
+              "count": 21,
+              "precision": 1.0,
+              "rate": 0.7
+            },
+            "F&S": {
+              "count": 21,
+              "precision": 1.0,
+              "rate": 0.7
+            },
+            "K1.6": {
+              "count": 21,
+              "precision": 1.0,
+              "rate": 0.7
+            },
+            "K2.1": {
+              "count": 21,
+              "precision": 1.0,
+              "rate": 0.7
+            },
+            "J1.6": {
+              "count": 21,
+              "precision": 1.0,
+              "rate": 0.7
+            },
+            "J2.1": {
+              "count": 21,
+              "precision": 1.0,
+              "rate": 0.7
+            }
+          }
+        }
+      }
+    },
+    "forest_stage2_hybrid.pth": {
+      "role": "Stage 2 反事实与曲率裕度",
+      "source_path": "runs/stage2_hybrid/step_15000.pth",
+      "bytes": 203710085,
+      "sha256": "f062a2b30effee41761c87c5bee3d79ad3856462bf91d4d3656947faaa3971a1",
+      "update": 15000,
+      "evidence": "development validation",
+      "report": "simulation/benchmarks/val_stage2_ablation/comparison/REPORT.md"
+    },
+    "forest_stage2_curvature_margin.pth": {
+      "role": "Stage 2 曲率裕度消融",
+      "source_path": "runs/stage2_curvature_margin/step_12500.pth",
+      "bytes": 203709829,
+      "sha256": "c03d55c745603d357a603b776232490ed4b4fbe4ea573a86695585e2976e5aec",
+      "update": 12500,
+      "evidence": "development validation",
+      "report": "simulation/benchmarks/val_stage2_ablation/comparison/REPORT.md"
+    }
+  }
+}

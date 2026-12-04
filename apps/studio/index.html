@@ -214,7 +214,7 @@ canvas { display:block; width:100%; height:100%; }
       <div class="controls">
         <label class="control" for="count"><span>K 候选数</span><output id="kValue">16</output><input id="count" type="range" min="1" max="32" value="16"></label>
         <label class="control" for="limit"><span>曲率阈值</span><select id="limit"><option value="1.6">1.6 m⁻¹</option><option value="2.1">2.1 m⁻¹</option></select></label>
-        <div class="actions"><input id="seed" type="number" min="0" max="9007199254740991" step="1" value="20260831" aria-label="噪声种子"><button id="reseed" style="white-space:nowrap">换噪声</button></div>
+        <div class="actions"><input id="seed" type="number" min="0" max="9007199254740991" step="1" aria-label="噪声种子"><button id="reseed" style="white-space:nowrap">换噪声</button></div>
       </div>
     </details>
     <details class="panel" open>
@@ -306,7 +306,7 @@ const flagsText = {1:'点云', 2:'新增障碍', 4:'盲区 / 越界', 8:'失稳'
 const safety = {good:'#22d3ee', unknown:'#92a0b4'};
 const state = {
   catalog:null, scene:null, start:null, goal:null, expert:null, view:'view',
-  obs:null, maskSeed:20260821, result:null, selected:null, candidateSlot:'main',
+  obs:null, maskSeed:null, result:null, selected:null, candidateSlot:'main',
   sceneRequest:0, observationRequest:0, modelRequest:0, change:0,
   pendingScene:false, busy:false, stale:false, editDirty:false, randomizing:false,
   manualExtra:new Uint8Array(cells), manualBlind:new Uint8Array(cells),
@@ -347,7 +347,7 @@ function decode(layer) {
 }
 
 function encode(array) {
-  return {encoding:'u8-base64', data:btoa(String.fromCharCode(...array))};
+  return {encoding:'step_8-base64', data:btoa(String.fromCharCode(...array))};
 }
 
 function setOptions(select, items) {
@@ -412,7 +412,7 @@ function compareOptions() {
   const options = state.catalog.models.filter(model => model.id !== $('model').value);
   setOptions($('compareModel'), options.map(model => [model.id,model.label]));
   if (options.some(model => model.id === old)) $('compareModel').value = old;
-  else if (options.some(model => model.id === 'baseline_clean')) $('compareModel').value = 'baseline_clean';
+  else if (options.some(model => model.id === 'forest_stage2_hybrid')) $('compareModel').value = 'forest_stage2_hybrid';
   $('compareModel').hidden = !$('ab').checked;
 }
 
@@ -533,7 +533,7 @@ function loadTask(immediate=false) {
   state.start = [...task.start];
   state.goal = [...task.goal];
   state.expert = task.expert;
-  state.maskSeed = 20260821 + (Number(state.scene.env.slice(3))*10+task.id)*1000003;
+  state.maskSeed = state.catalog.mask_seed + (Number(state.scene.env.slice(3))*10+task.id)*1000003;
   syncPoseInputs('start');
   syncPoseInputs('goal');
   if (!immediate) {
@@ -1481,6 +1481,8 @@ async function init() {
   try {
     const [catalog,status]=await Promise.all([api('catalog'),api('health')]);
     state.catalog=catalog;
+    state.maskSeed=catalog.mask_seed;
+    $('seed').value=catalog.source_seed;
     health(status);
     setOptions($('model'),catalog.models.map(model=>[model.id,model.label]));
     $('model').value=catalog.default_model_id;

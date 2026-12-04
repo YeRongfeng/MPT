@@ -209,8 +209,8 @@ int main(int argc, char** argv) {
     std::cout << "CURVATURE_AUDIT " << curvature(duration * i / 1000) << '\n';
   }
   const auto v0 = trajectory.getVel(0);
-  const auto v1 = trajectory.getVel(duration);
+  const auto goal_velocity = trajectory.getVel(duration);
   std::cout << "ENDPOINT_TANGENT " << std::atan2(v0.y(), v0.x()) << ' '
-            << std::atan2(v1.y(), v1.x()) << '\n';
+            << std::atan2(goal_velocity.y(), goal_velocity.x()) << '\n';
   return 0;
 }

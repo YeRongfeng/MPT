@@ -26,13 +26,7 @@ from path_meanflow.geometry.bspline import create_bspline_basis_matrix
 from .demo_fit import fit_demonstration
 
 
-# Keep the value stable: this is an on-disk compatibility token, not the
-# publication-facing method name.  Renaming must not invalidate existing
-# checkpoints that use the same mathematical representation.
-PATH_REPRESENTATION_SEMANTIC_VERSION = (
-    "boundary_constrained_path_44d"
-)
-
+PATH_REPRESENTATION_SEMANTIC_VERSION = "boundary_spline_bridge"
 
 
 def _basis_derivatives(

@@ -9,7 +9,7 @@ from path_meanflow.geometry.canonical import (
     decanonicalize_trajectory,
 )
 from path_meanflow.inference.visible_gate import select_with_visible_gate
-from path_meanflow.config import CANONICAL_MAP_CONFIG, MAP_CONFIG, SAFETY_COST_CONFIG
+from path_meanflow.config import CANONICAL_MAP_CONFIG, DEFAULT_SOURCE_SEED, MAP_CONFIG, SAFETY_COST_CONFIG
 from path_meanflow.perception.raster_inputs import MASK_NOISE_SEED_OFFSET, MASK_NOISE_STD, build_masked_normal_input, forest_checkpoint_normals
 
 
@@ -43,45 +43,41 @@ def _prepare_inputs(model, checkpoint, device, normals, mask, start, goal, sourc
             raise ValueError(f"{label} lies in unknown or forbidden vehicle-center space")
     physical_start = torch.as_tensor(start, dtype=torch.float32, device=device)
     physical_goal = torch.as_tensor(goal, dtype=torch.float32, device=device)
-    uses_canonical_frame = checkpoint.get("canonicalization_semantics") == CANONICALIZATION_SEMANTICS
-    if visible_only and not uses_canonical_frame:
-        raise ValueError("The visible gate requires a canonical-frame checkpoint")
-    if uses_canonical_frame:
-        if visible_only:
-            # Bilinear rotation can mix hidden neighbours into a visible cell.
-            # Interpolate observed normals with their weights, then renormalize
-            # the weights. Bare inference retains the original interpolation.
-            observed = mask > 0.5
-            normals = np.concatenate((np.where(observed[..., None], normals, 0),
-                                      observed[..., None]), axis=-1)
-        canonical_normals = canonicalize_map(
-            torch.from_numpy(normals).permute(2, 0, 1).to(device),
-            physical_start, physical_goal,
-            source_bounds=MAP_CONFIG.bounds,
-            output_bounds=CANONICAL_MAP_CONFIG.bounds,
-            output_size=CANONICAL_MAP_CONFIG.map_shape,
-            normal_channels=(0, 1, 2),
-        )
-        canonical_mask = canonicalize_map(
-            torch.from_numpy(mask).unsqueeze(0).to(device),
-            physical_start, physical_goal,
-            source_bounds=MAP_CONFIG.bounds,
-            output_bounds=CANONICAL_MAP_CONFIG.bounds,
-            output_size=CANONICAL_MAP_CONFIG.map_shape,
-            normal_channels=None, mode="nearest",
-        )
-        values = canonical_normals.values
-        if visible_only:
-            values = values[:3] / values[3:].clamp_min(1e-12)
-        normals = values.permute(1, 2, 0).cpu().numpy()
-        mask = (
-            (canonical_mask.values.squeeze(0) > 0.5)
-            & (canonical_normals.valid_mask.squeeze(0) > 0.999)
-        ).float().cpu().numpy()
-        start_pose = canonicalize_pose(physical_start, physical_start, physical_goal)
-        goal_pose = canonicalize_pose(physical_goal, physical_start, physical_goal)
-    else:
-        start_pose, goal_pose = physical_start, physical_goal
+    if checkpoint.get("canonicalization_semantics") != CANONICALIZATION_SEMANTICS:
+        raise ValueError("Expected a canonical-frame checkpoint")
+    if visible_only:
+        # Bilinear rotation can mix hidden neighbours into a visible cell.
+        # Interpolate observed normals with their weights, then renormalize
+        # the weights. Bare inference retains the original interpolation.
+        observed = mask > 0.5
+        normals = np.concatenate((np.where(observed[..., None], normals, 0),
+                                  observed[..., None]), axis=-1)
+    canonical_normals = canonicalize_map(
+        torch.from_numpy(normals).permute(2, 0, 1).to(device),
+        physical_start, physical_goal,
+        source_bounds=MAP_CONFIG.bounds,
+        output_bounds=CANONICAL_MAP_CONFIG.bounds,
+        output_size=CANONICAL_MAP_CONFIG.map_shape,
+        normal_channels=(0, 1, 2),
+    )
+    canonical_mask = canonicalize_map(
+        torch.from_numpy(mask).unsqueeze(0).to(device),
+        physical_start, physical_goal,
+        source_bounds=MAP_CONFIG.bounds,
+        output_bounds=CANONICAL_MAP_CONFIG.bounds,
+        output_size=CANONICAL_MAP_CONFIG.map_shape,
+        normal_channels=None, mode="nearest",
+    )
+    values = canonical_normals.values
+    if visible_only:
+        values = values[:3] / values[3:].clamp_min(1e-12)
+    normals = values.permute(1, 2, 0).cpu().numpy()
+    mask = (
+        (canonical_mask.values.squeeze(0) > 0.5)
+        & (canonical_normals.valid_mask.squeeze(0) > 0.999)
+    ).float().cpu().numpy()
+    start_pose = canonicalize_pose(physical_start, physical_start, physical_goal)
+    goal_pose = canonicalize_pose(physical_goal, physical_start, physical_goal)
 
     map_input = torch.from_numpy(build_masked_normal_input(
         normals, mask, source_seed + MASK_NOISE_SEED_OFFSET,
@@ -96,7 +92,7 @@ def _prepare_inputs(model, checkpoint, device, normals, mask, start, goal, sourc
         return result
 
     return (map_input, pose_condition(start_pose), pose_condition(goal_pose),
-            physical_start, physical_goal, uses_canonical_frame)
+            physical_start, physical_goal)
 
 
 @torch.no_grad()
@@ -111,7 +107,7 @@ def generate_path(model, checkpoint, device, normals, mask, start, goal, *, seed
     if count > 1 and (not np.isfinite(curvature_limit) or curvature_limit < 0):
         raise ValueError("curvature_limit must be finite and nonnegative")
     source_seed = int(seed) + int(path_id) * 1_000_003
-    map_input, start_condition, goal_condition, physical_start, physical_goal, uses_canonical_frame = (
+    map_input, start_condition, goal_condition, physical_start, physical_goal = (
         _prepare_inputs(model, checkpoint, device, normals, mask, start, goal, source_seed,
                         visible_only=count > 1)
     )
@@ -140,8 +136,7 @@ def generate_path(model, checkpoint, device, normals, mask, start, goal, *, seed
             }
 
     poses = torch.cat((geometry["position"], geometry["yaw"].unsqueeze(-1)), dim=-1)
-    if uses_canonical_frame:
-        poses = decanonicalize_trajectory(poses, physical_start, physical_goal)
+    poses = decanonicalize_trajectory(poses, physical_start, physical_goal)
     path = poses.detach().cpu().numpy().astype(np.float32)
     curvature = geometry["curvature"].float().detach().cpu().numpy()
     if not np.isfinite(path).all() or not np.isfinite(curvature).all():
@@ -158,7 +153,7 @@ class PathMeanFlowPlanner:
         self.device = torch.device(device)
         self.model, self.checkpoint = load_inference_model(checkpoint_path, self.device)
 
-    def plan(self, normals, mask, start, goal, *, seed=20260831, num_candidates=1,
+    def plan(self, normals, mask, start, goal, *, seed=DEFAULT_SOURCE_SEED, num_candidates=1,
              curvature_limit=SAFETY_COST_CONFIG.curvature_limit, return_diagnostics=False):
         """Plan from measured world-frame normals and a vehicle-center mask."""
         return generate_path(

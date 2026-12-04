@@ -48,7 +48,7 @@ Tier A failure does not imply that full task-frame canonicalization fails.
   - `DualConditionSpatialTrajBlock`
   - `TokenAlignedSpatialPathMeanFlowTransformer`
     (`ARCHITECTURE_NAME="token_aligned"`, `condition_semantics` token
-    `token_aligned_coordinate_pe_v1`)
+    `token_aligned_coordinate_pe`)
   - Existing `PathDiffusionTransformer`, `SpatialMapPathMeanFlowTransformer`
     and `PathMeanFlowTransformer` are unchanged.
 - `train_compact_stage1.py`
@@ -63,12 +63,12 @@ Tier A failure does not imply that full task-frame canonicalization fails.
   - **raw-S/G wiring closure test** (all derived intermediates frozen);
   - task-condition and fusion smoke matrix.
 - Phase 0 scripts
-  - `tests/audits/research_scripts/audit_token_aligned_phase0_cfree.py`
-  - `tests/audits/research_scripts/audit_token_aligned_phase0_support.py`
+  - `research_scripts/audit_token_aligned_phase0_cfree.py`（历史记录）
+  - `research_scripts/audit_token_aligned_phase0_support.py`（历史记录）
 
 ## 4. Phase 0 artifacts
 
-Output directory: `tests/audits/token_aligned_phase0/`.
+Output directory: `token_aligned_phase0/`（历史记录）.
 
 ### C_free(z_t) distribution (1000 frozen-train contexts × 3 sources)
 
@@ -111,7 +111,7 @@ checkpoint metadata:
 |---|---:|---|---:|
 | `spatial_map` (baseline) | raw S/G + time in one `cond_mlp`, one AdaLN head | grid-index map PE + learned path index PE | 44,498,498 |
 | `alignment_only` | **same as baseline** | + rotated normals, canonical map/path coordinate PE | 44,498,498 (+0.0%) |
-| `alignment_only_v2` | **same as alignment_only** | + corrected analytic 12x12 feature centers (`8j+3.5`) | 44,498,498 (+0.0%) |
+| `alignment_only` | **same as alignment_only** | + corrected analytic 12x12 feature centers (`8j+3.5`) | 44,498,498 (+0.0%) |
 | `token_aligned_capacity_matched` (main Q2) | `c_time,c_task ∈ R^{d/2}`；both additively modulate SA+CA+FFN | full token-aligned geometry | 44,024,898 (−1.1%) |
 | `token_aligned` | full-width `c_time`/`c_task`, additive all-sublayer heads | full token-aligned geometry | 52,913,218 (+18.9%) |
 | `token_aligned_split_routing` (secondary diagnostic) | time→SA+FFN, task→CA hard routing | full token-aligned geometry | 41,886,274 (−5.9%) |
@@ -160,11 +160,11 @@ Interpretation: `alignment_only` is stably worse on Safe@1/Safe@8 and
 curvature, slightly better on forbidden/stability.  Per the frozen rule this
 is the "audit, do not revert" branch.
 
-### alignment_only_v2 result (single-variable map-address fix)
+### alignment_only result (single-variable map-address fix)
 
-Artifacts: `diagnostics/q1_v2_evaluation.json`.
+Artifacts: `diagnostics/q1_evaluation.json`.
 
-| metric | baseline best (13250) | v1 best (13000) | v2 best (10500) |
+| metric | baseline best (13250) | alignment-only best (13000) | map-address fix best (10500) |
 |---|---:|---:|---:|
 | fixed-source val loss | 0.106475 | 0.115819 | 0.126311 |
 | Safe@1 | 0.255 | 0.180 | 0.135 |
@@ -174,7 +174,7 @@ Artifacts: `diagnostics/q1_v2_evaluation.json`.
 | Curvature | 0.340 | 0.2375 | 0.195 |
 
 Conclusion: correcting the feature-center bug alone did **not** recover the
-regression; v2 is worse on Safe@1/curvature than v1 and only partially
+regression; the map-address fix is worse on Safe@1/curvature than the alignment-only run and only partially
 better on Safe@8.  The wrong map address was therefore not the dominant
 cause.  The next step is the architecture fix: keep path hidden state free
 of `E_coord(C_free)` and inject geometry only into Map-CA via a relative
@@ -194,7 +194,7 @@ bias `b(p_map_j - C_path_i)`; do not sweep `max_freq`.
    `-1 + 0.02*(8j+3.5)`.  The assumed centers are systematically wrong by up
    to ~0.15 canonical units (gradient probe mean error ≈0.205).
 
-### alignment_only_v2 (single-variable bug fix, implemented not trained)
+### alignment_only (single-variable bug fix, implemented not trained)
 
 `AlignmentOnlyV2SpatialPathMeanFlowTransformer` changes **only** the
 12x12 feature-center mapping to the analytic `8j+3.5` formula.  Everything
@@ -202,11 +202,11 @@ else is inherited from `alignment_only`: path coordinate PE, max_freq=16,
 map grid PE + canonical coord PE, normal rotation, joint raw S/G+time
 conditioning, and parameter count (44,498,498).
 
-Training order after v2 is frozen:
+Training order after the map-address fix is frozen:
 
-- v2 improves substantially → the Q1 regression was largely the wrong map
+- the map-address fix improves substantially → the Q1 regression was largely the wrong map
   address;
-- v2 still regresses → test CA-only relative geometric bias
+- the map-address fix still regresses → test CA-only relative geometric bias
   (`A_ij = q_i^T k_j / sqrt(d) + b(p_map_j - C_path_i)`), not simple
   max_freq sweeping.
 

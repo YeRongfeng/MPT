@@ -12,13 +12,13 @@ import signal
 import subprocess
 import time
 
-from .controller_profiles import CONFIG, HISTORICAL, ROOT, load_config
+from .controller_profiles import CONFIG, TEB_REFERENCE, ROOT, load_config
 
 
 YRF = Path("/home/sdu/yrf")
 ASSETS = YRF / "src/sim_environment_arranger"
 ROS_SETUP = ROOT / "simulation/ros_ws/devel/setup.bash"
-GRID_PATH = HISTORICAL.parent / "map_my_full_grid.npz"
+GRID_PATH = ROOT / "simulation/ros_ws/runtime/map_my_full_grid.npz"
 
 
 def write_json(path, payload):
@@ -48,7 +48,7 @@ def prepare(config, run, device):
     import torch
 
     from path_meanflow.inference.planner import PathMeanFlowPlanner
-    from simulation.scout_physics_audit import path_margin, scout_geometry
+    from simulation.gazebo_benchmark.vehicle_physics import path_margin, scout_geometry
     from .obstacle_spawner import footprint, gentle_corridor, place_obstacles
     from .planning import astar_reference, reference_audit, straight_reference
     from .scene_builder import audit_registration, build_scene, crop_grid, load_grid, read_pcd
@@ -61,7 +61,7 @@ def prepare(config, run, device):
     write_json(run / "registration.json", audit)
     torch.set_num_threads(2)
     planner = PathMeanFlowPlanner(ROOT / config["checkpoint"], device)
-    body = scout_geometry(HISTORICAL / "frozen_robot.urdf")
+    body = scout_geometry(TEB_REFERENCE / "frozen_robot.urdf")
     manifest = []
     for spec in config["tasks"]:
         started = time.perf_counter()
@@ -130,7 +130,7 @@ def run_ros(config, run, runtime, names):
         'source "$1/devel/setup.bash" && source "$2" && '
         'export PYTHONPATH="$3:${PYTHONPATH}" ROS_PACKAGE_PATH="$4:${ROS_PACKAGE_PATH}" && '
         'shift 4 && exec /usr/bin/python3 -m simulation.gazebo_benchmark.ros_execution "$@"',
-        "gazebo_benchmark", str(YRF), str(ROS_SETUP), str(ROOT), str(HISTORICAL / "ros_packages"),
+        "gazebo_benchmark", str(YRF), str(ROS_SETUP), str(ROOT), str(TEB_REFERENCE / "ros_packages"),
         str(run), *names,
     ]
     with (run / "ros_execution.log").open("w") as log:
@@ -158,7 +158,7 @@ def main():
     mode.add_argument("--prepare-only", action="store_true")
     mode.add_argument("--report-only", action="store_true")
     parser.add_argument("--profiles", nargs="+",
-                        choices=("legacy_loose", "strict_v1", "strict_v2", "cap_local"))
+                        choices=("loose", "standard", "strict", "cap_local"))
     args = parser.parse_args()
     config = load_config(args.config)
     runtime = ROOT / config["runtime"]

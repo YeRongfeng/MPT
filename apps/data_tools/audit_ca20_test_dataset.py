@@ -8,22 +8,24 @@ import math
 from pathlib import Path
 import pickle
 import shutil
+from tempfile import TemporaryDirectory
 
 import numpy as np
 from scipy.spatial.distance import cdist
 
 from apps.data_tools.build_ca20_test_dataset import (
     BOUNDS, CACHE, COUNT, DATA, DEV, EXCLUSION_CENTER, EXCLUSION_YAW, HEADING,
-    MAP_CONFIG, PACKAGE, PATHS, PORT, RADIUS, RESOLUTION, SEED, SITE_ORIGIN, SOURCE, component_fraction,
+    MAP_CONFIG, PACKAGE, PATHS, PORT, QUALITY_POLICY, RADIUS, RESOLUTION, ROOT, SEED, SITE_ORIGIN, SOURCE, component_fraction,
     crossed_cells_ok, development_sources, free_configuration, protected_snapshot, raw_crops_overlap, read_json,
     read_pickle, slope_degrees, slope_quantiles, write_json,
 )
 from apps.data_tools.generate_stability_maps import process_one_env
+from path_meanflow.geometry.pointcloud_seg import OBSTACLE_SEGMENTATION_SEMANTICS
 from path_meanflow.physics.stability_map import stability_cache_is_compatible, stability_source_map_sha256
 
 REFERENCE = DEV / "val/env000000"
 GEOMETRY = {"h": 0.22624381082183254, "min_edge": 0.13574628649309953, "max_edge": 0.13725457856524506}
-SEMANTICS = "dual_scale_csf_dbscan_v2"
+
 GRID_SHAPE = (100, 100)
 SITE = "CA20 Graup"
 ACCESS_POLICY = "Read-only. Stage 3 final frozen evaluation only. Training and model selection are prohibited."
@@ -57,16 +59,17 @@ def prepare_environment(directory, stem, index, count, release_stem=None):
     map_data = read_pickle(directory / "map.p")
     map_data.update(map_name=name, dataset_phase="test", original_map_index=index,
                     external_map_path=str((release_stem or stem).with_suffix(".pcd")),
+                    stability_criterion_semantics=HEADING,
                     source_map={"scene": stem.name, "split": "test"})
-    # The package move changed only the label at a7a172c. Keep the frozen
-    # on-disk value while using the current numerical implementation.
-    map_data["obstacle_segmentation"]["semantics"] = SEMANTICS
+    map_data["obstacle_segmentation"]["semantics"] = OBSTACLE_SEGMENTATION_SEMANTICS
     map_data["crop"]["mother_map_sample"] = read_json(stem.with_suffix(".json"))
+    map_data["quality"]["policy_version"] = QUALITY_POLICY
     endpoints = {}
     for task in range(count):
         path_file = directory / f"path_{task}.p"
         path = read_pickle(path_file)
         path["map_name"] = name
+        path["stability_criterion_semantics"] = HEADING
         endpoints[task] = path["path"][[0, -1], :3].astype(np.float32)
         write_pickle(path_file, path)
     map_data["task_endpoints"] = endpoints
@@ -97,7 +100,7 @@ def inspect_environment(directory, count):
             f"{directory}: pcseg occupancy must be binary float32")
     segmentation = data["obstacle_segmentation"]
     reference_segmentation = read_pickle(REFERENCE / "map.p")["obstacle_segmentation"]
-    require(segmentation["semantics"] == SEMANTICS and segmentation["parameters"] == reference_segmentation["parameters"]
+    require(segmentation["semantics"] == OBSTACLE_SEGMENTATION_SEMANTICS and segmentation["parameters"] == reference_segmentation["parameters"]
             and segmentation["obstacle_cell_count"] == int(mask.sum())
             and segmentation["obstacle_fraction"] == int(mask.sum()) / mask.size,
             f"{directory}: pcseg metadata disagrees with frozen semantics or cell count")
@@ -160,25 +163,20 @@ def check_smoke(candidate, environment, batch):
     with np.load(environment / CACHE) as cache, np.load(REFERENCE / CACHE) as reference:
         compare_schema(dict(cache), dict(reference), CACHE)
     result = inspect_environment(environment, count=1)
-    training_root = batch / "reader_probe"
-    training_root.mkdir()
-    (training_root / "val").symlink_to(environment.parent, target_is_directory=True)
-    try:
-        dataset = ForestDataset(training_root, "val", extra_obstacles="none",
-                                p_mask=1.0, mask_seed=SEED)
+    with TemporaryDirectory(prefix="reader-", dir=batch) as temporary:
+        training_root = Path(temporary)
+        shutil.copytree(environment, training_root / "val" / environment.name)
+        dataset = ForestDataset(training_root, "val", extra_obstacles="none", p_mask=1.0, mask_seed=SEED)
         item = dataset[0]
         require(item["cost_map"].shape == (100, 100, 36), "ForestDataset failed to load stability")
         baseline = load_environment(environment)
         require(np.array_equal(baseline["tensor"], data["tensor"])
                 and load_expert_path(environment, 0).shape == (100, 3),
                 "Baseline readers disagree with the saved environment")
-    finally:
-        (training_root / "val").unlink()
-        training_root.rmdir()
     require(not result["clearance_conflicting_tasks"], "Smoke trajectory has an obstacle clearance conflict")
     write_json(batch / "verification.json", {
         "candidate": candidate.name, "reference": str(REFERENCE), "files": ["map.p", "path_0.p", CACHE],
-        "same_keys_shapes_dtypes": True, "readers": ["ForestDataset via temporary val alias", "baselines.common"],
+        "same_keys_shapes_dtypes": True, "readers": ["ForestDataset via temporary validation copy", "baselines.common"],
         "result": result,
     })
 
@@ -341,7 +339,7 @@ def inspect_release(root, manifest):
 
 def verify_release(root):
     protocol = read_json(root / "FROZEN_TEST_PROTOCOL.json")
-    require(protocol["split"] == "test" and protocol["queues"] == frozen_queues()
+    require(protocol["dataset"] == DATA.name and protocol["split"] == "test" and protocol["queues"] == frozen_queues()
             and protocol["access_policy"] == ACCESS_POLICY, "Frozen queue definition changed")
     require(protocol["sha256"] == release_hashes(root), "Frozen dataset SHA256 mismatch")
     require(read_json(root / "PROTECTED_ASSETS_BEFORE.json") == protected_snapshot(),
@@ -448,7 +446,7 @@ def assemble_release(stage, work, development, accepted, rejected):
     require(read_json(stage / "PROTECTED_ASSETS_BEFORE.json") == protected_snapshot(),
             "A frozen asset changed during generation")
     write_json(stage / "FROZEN_TEST_PROTOCOL.json", {
-        "dataset": "forest_20m_pcseg_test", "split": "test", "access_policy": ACCESS_POLICY,
+        "dataset": "forest_test_ca20", "split": "test", "access_policy": ACCESS_POLICY,
         "queue_order": "Environment ID ascending, then path index ascending",
         "observation_implementation": "apps.studio.engine.observation_for with saved task endpoints and no reference path",
         "source_seed_definition": "Fixed base seed for final evaluation; reference paths are excluded from observations.",
@@ -457,8 +455,6 @@ def assemble_release(stage, work, development, accepted, rejected):
 
 
 def finalize_release(work, development, accepted, rejected):
-    from tempfile import TemporaryDirectory
-
     with TemporaryDirectory(prefix="release-", dir=work) as temporary:
         stage = Path(temporary)
         assemble_release(stage, work, development, accepted, rejected)
@@ -475,19 +471,14 @@ def finalize_release(work, development, accepted, rejected):
 
 
 def register_release():
-    """Mount the sealed release independently of the development data root."""
+    """Record the sealed dataset and its protocol in the dataset index."""
+    require(DATA.is_dir() and not DATA.is_symlink(), f"Expected a physical dataset: {DATA}")
     verify_release(DATA)
     manifest = read_json(DATA / "test_ca20_manifest.json")
-    link = DEV.with_name("forest_20m_pcseg_test")
-    target = f"../{DATA.name}"
-    if not link.is_symlink():
-        link.symlink_to(target, target_is_directory=True)
-    require(link.readlink().as_posix() == target, f"Unexpected test symlink target: {link}")
-    index_file = link.parent / "MANIFEST.json"
+    index_file = DATA.parent / "MANIFEST.json"
     index = read_json(index_file)
-    index["datasets"][link.name] = {
-        "symlink": target,
-        "source_path": DATA.relative_to(DEV.parents[2]).as_posix(),
+    index["datasets"][DATA.name] = {
+        "path": DATA.relative_to(ROOT).as_posix(),
         "description": "独立 CA20 森林测试集，仅限阶段 3 最终冻结评测。禁止训练、调参和选模。",
         "site": SITE, "opentopography_id": manifest["opentopography_id"],
         "environment_counts": {"test": COUNT}, "task_counts": {"test": COUNT * PATHS},
@@ -497,7 +488,9 @@ def register_release():
         "obstacle_mask": {"present": True, "field": "obstacle_mask", "dtype": "float32",
                           "semantics": "1 表示原始点云分割障碍，0 表示其余栅格。"},
         "stability_cache": CACHE, "generation_manifest": "test_ca20_manifest.json",
-        "frozen_protocol": "FROZEN_TEST_PROTOCOL.json", "integrity_audit": "TEST_PCSEG_AUDIT.json",
+        "frozen_protocol": "FROZEN_TEST_PROTOCOL.json",
+        "frozen_protocol_sha256": file_sha256(DATA / "FROZEN_TEST_PROTOCOL.json"),
+        "integrity_audit": "TEST_PCSEG_AUDIT.json",
         "minimum_distance_to_historical_val_ca20_m": manifest["minimum_distance_to_val_ca20_m"],
         "minimum_pairwise_distance_m": manifest["minimum_pairwise_distance_m"],
         "historical_val_map_043_ca20": manifest["geographic_provenance"]["historical_val_map_043"],

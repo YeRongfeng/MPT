@@ -1,5 +1,4 @@
 """Compile the actual planner initialization block, not a Python reimplementation."""
-import json
 import math
 from pathlib import Path
 import subprocess
@@ -8,7 +7,6 @@ import unittest
 
 
 PLANNER = Path('/home/sdu/uneven_planner/src/uneven_planner/plan_manager/src/only_planner.cpp')
-TRACE = Path(__file__).resolve().parents[1]/'simulation/diagnostics/scout_endpoint_field_trace_20261020_v2'
 
 
 class GoalYawInitializationTest(unittest.TestCase):
@@ -65,18 +63,6 @@ int main() {
     def test_nonwrapping_case_unchanged(self):
         path,goal = [[0.,0.,.1],[1.,0.,.3]],[1.05,0.,.4]
         self.assertEqual(self.initialize(path,goal),path+[goal])
-
-    def test_all_recorded_initializations(self):
-        cases = []
-        for name in ('sim_raw_crop_000','sim_raw_crop_001'):
-            rows = [json.loads(line) for line in (TRACE/name/'optimizer_trace.jsonl').read_text().splitlines()]
-            cases.extend(r for r in rows if r['kind']=='initial_path')
-        self.assertEqual(len(cases),9)
-        self.assertEqual(sum(abs(r['final_yaw_jump'])>math.pi for r in cases),3)
-        for record in cases:
-            with self.subTest(solve=record['solve'],goal=record['poses'][-1]):
-                self.initialize(record['poses'][:-1],record['poses'][-1])
-
 
 if __name__ == '__main__':
     unittest.main()

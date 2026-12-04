@@ -1,11 +1,9 @@
 {
-  "relative_paths_base": "repository root, except symlink targets which are relative to data/datasets/",
-  "access_policy": "只读使用。符号链接指向冻结目录，写入也会影响源文件。禁止覆盖、重建缓存、改权限或改动原有目录与内部硬链接。",
+  "relative_paths_base": "repository root",
+  "access_policy": "开发集用于训练和验证。CA20 测试集只读，限最终冻结评测。",
   "datasets": {
-    "forest_20m_pcseg": {
-      "symlink": "../forest_hab_15_9_9p1_yaw_v5_pcseg_20261201",
-      "source_path": "data/forest_hab_15_9_9p1_yaw_v5_pcseg_20261201",
-      "description": "冻结森林的点云分割派生版，沿用原始地形及参考路径。",
+    "forest_dev": {
+      "description": "森林开发集。含点云障碍分割、原始地形及参考路径。",
       "environment_counts": {
         "train": 100,
         "val": 100
@@ -29,44 +27,19 @@
       "obstacle_mask": {
         "present": true,
         "field": "obstacle_mask",
-        "semantics": "独立二维布尔栅格，True 表示点云分割障碍。"
+        "semantics": "1 表示点云分割障碍，0 表示其余栅格。",
+        "dtype": "float32"
       },
-      "stability_cache": "stability_map_yaw_v5.npz"
+      "stability_cache": "stability_map.npz",
+      "path": "data/datasets/forest_dev",
+      "task_counts": {
+        "train": 10000,
+        "val": 1000
+      },
+      "total_tasks": 11000
     },
-    "forest_20m_raw_archive": {
-      "symlink": "../forest_hab_15_9_9p1_yaw_v5_20261104",
-      "source_path": "data/forest_hab_15_9_9p1_yaw_v5_20261104",
-      "description": "冻结森林原版，用于历史对照和溯源。",
-      "environment_counts": {
-        "train": 100,
-        "val": 100
-      },
-      "total_environments": 200,
-      "terrain_extent_m": [
-        20,
-        20
-      ],
-      "raster_shape": [
-        100,
-        100
-      ],
-      "resolution_m": 0.2,
-      "map_channels": [
-        "elevation",
-        "normal_x",
-        "normal_y",
-        "normal_z"
-      ],
-      "obstacle_mask": {
-        "present": false,
-        "field": null,
-        "semantics": "原始版未添加 pcseg 障碍层。"
-      },
-      "stability_cache": "stability_map_yaw_v5.npz"
-    },
-    "forest_20m_pcseg_test": {
-      "symlink": "../forest_hab_15_9_9p1_yaw_v5_pcseg_test_ca20_20261202",
-      "source_path": "data/forest_hab_15_9_9p1_yaw_v5_pcseg_test_ca20_20261202",
+    "forest_test_ca20": {
+      "path": "data/datasets/forest_test_ca20",
       "description": "独立 CA20 森林测试集，仅限阶段 3 最终冻结评测。禁止训练、调参和选模。",
       "site": "CA20 Graup",
       "opentopography_id": "OT.092021.6339.1",
@@ -99,9 +72,10 @@
         "dtype": "float32",
         "semantics": "1 表示原始点云分割障碍，0 表示其余栅格。"
       },
-      "stability_cache": "stability_map_yaw_v5.npz",
+      "stability_cache": "stability_map.npz",
       "generation_manifest": "test_ca20_manifest.json",
       "frozen_protocol": "FROZEN_TEST_PROTOCOL.json",
+      "frozen_protocol_sha256": "94635e4698db040d91dc108028067751ab9ee5c31500f8c89c1c318e451217ac",
       "integrity_audit": "TEST_PCSEG_AUDIT.json",
       "minimum_distance_to_historical_val_ca20_m": 63.911133330831596,
       "minimum_pairwise_distance_m": 35.54135335906808,

@@ -47,7 +47,7 @@ baselines/evaluation_results/**/*.map
 # Bulk numerical artifacts
 *.npy
 *.npz
-!/tests/fixtures/reorg_golden_snapshot.npz
+!/tests/fixtures/golden_snapshot.npz
 
 # Training and runtime outputs
 /checkpoints/
@@ -58,7 +58,13 @@ baselines/evaluation_results/**/*.map
 
 # Project data and experiment outputs
 /archive/
-/data/
+/data/*
+!/data/datasets/
+/data/datasets/*
+!/data/datasets/MANIFEST.json
+!/data/releases/
+/data/releases/*
+!/data/releases/MANIFEST.json
 /predictions/
 /evaluation_results/
 /tests/audits/
@@ -78,6 +84,7 @@ log.log
 
 # Generated plots and documents
 *.png
+!/simulation/benchmarks/**/*.png
 *.svg
 *.pdf
 
@@ -92,8 +99,10 @@ log.log
 # Local runtime logs, bundles, checkpoints, and diagnostic artifacts
 .codex-chat-rpc.jsonl
 /deployment/bundles/
-/baselines/checkpoints/
+/baselines/checkpoints/*
+!/baselines/checkpoints/neural_astar_forest.pth.json
 /baselines/evaluation_results/
 /baselines/evaluation_assets/
 /simulation/ros_ws/
-/simulation/diagnostics/
+/simulation/benchmarks/val_baselines/records/
+/simulation/benchmarks/val_baselines/classic/records/

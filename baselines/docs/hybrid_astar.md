@@ -79,7 +79,7 @@ cd baselines/t_hybrid_ws && catkin_make
 .venv/bin/python -m unittest tests.test_t_hybrid
 .venv/bin/python -m baselines.evaluate \
   --method t_hybrid \
-  --dataFolder data/dataset1 \
+  --dataFolder data/datasets/forest_dev \
   --split val \
   --environments 1 \
   --paths-per-env 1 \

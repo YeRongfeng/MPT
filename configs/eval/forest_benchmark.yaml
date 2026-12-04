@@ -6,9 +6,10 @@ observation: uav_survey
 extra_obstacles: corridor_dynamic
 checkpoint: data/releases/forest_stage2_main.pth
 baselines:
-  pcseg_survey: data/releases/baseline_pcseg_v3_u11700.pth
-  clean_training: data/releases/baseline_clean_s2_u7200.pth
-  historical_stage2: data/releases/baseline_hist_s2_50k.pth
+  balanced: data/releases/forest_stage2_balanced.pth
+  strict_curvature: data/releases/forest_stage2_strict_curv.pth
+  hybrid: data/releases/forest_stage2_hybrid.pth
+  curvature_margin: data/releases/forest_stage2_curvature_margin.pth
   stage1_prior: data/releases/forest_stage1_prior.pth
 num_candidates: 16
 source_seed: 20260831

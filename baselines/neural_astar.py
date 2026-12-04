@@ -21,7 +21,7 @@ OFFICIAL_ROOT = REPO / "baselines" / "third_party" / "neural-astar"
 OFFICIAL_SMP = OFFICIAL_ROOT / "thirdparty" / "segmentation_models_pytorch"
 OFFICIAL_PYTHON = OFFICIAL_ROOT / "thirdparty" / "python"
 DEFAULT_CHECKPOINT = REPO / "baselines" / "checkpoints" / "neural_astar_mpt.pth"
-FOREST_CHECKPOINT = REPO / "baselines" / "checkpoints" / "neural_astar_forest_pcseg.pth"
+FOREST_CHECKPOINT = REPO / "baselines" / "checkpoints" / "neural_astar_forest.pth"
 ARCHITECTURE = {
     "encoder_input": "m+",
     "encoder_arch": "Unet",
@@ -107,15 +107,10 @@ def forward_official_model(model, maze, start_map, goal_map):
 
 
 def _checkpoint_state(checkpoint: Dict[str, Any]) -> Dict[str, torch.Tensor]:
-    for key in ("best_state_dict", "model_state_dict", "model"):
-        state = checkpoint.get(key)
-        if isinstance(state, dict) and state:
-            if all(name.startswith("module.") for name in state):
-                return {name[len("module.") :]: value for name, value in state.items()}
-            return state
-    raise ValueError(
-        "Neural A* checkpoint must contain best_state_dict, model_state_dict, or model"
-    )
+    state = checkpoint.get("best_state_dict")
+    if not isinstance(state, dict) or not state:
+        raise ValueError("Neural A* checkpoint must contain best_state_dict")
+    return state
 
 
 def load_neural_astar(

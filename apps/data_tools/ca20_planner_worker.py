@@ -155,7 +155,7 @@ class CA20Generator(canonical.TerrainDatasetGenerator):
             self.reject_candidate("no_backend_feasible_endpoint_pair_within_sampling_budget")
 
     def process_trajectory(self):
-        # Base callback has already checked continuous v5 stability. Match
+        # Base callback has already checked continuous heading stability. Match
         # the frozen derivative's polyline clearance audit before saving.
         path = np.asarray(self.sample_trajectory(self.current_trajectory), dtype=np.float32)
         if crossed_cells_ok(path, self.pcseg_free, MAP_CONFIG):

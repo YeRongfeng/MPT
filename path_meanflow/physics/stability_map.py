@@ -10,7 +10,7 @@ from path_meanflow.config import SAFETY_COST_CONFIG
 
 STABILITY_MAP_FORMAT_VERSION = 4
 # On-disk metadata of the immutable forest dataset.
-STABILITY_MAP_SEMANTIC_VERSION = "yaw_esdf_hwy_decoded_full_normal_world_xy_rectangle_v5"
+STABILITY_MAP_SEMANTIC_VERSION = "heading_stability_rectangle"
 
 
 def stability_source_map_sha256(map_file, chunk_bytes=1024 * 1024):

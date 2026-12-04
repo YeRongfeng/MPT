@@ -21,22 +21,22 @@ from xml.etree import ElementTree as ET
 import numpy as np
 from scipy.ndimage import label
 
-from path_meanflow.config import MAP_CONFIG
+from path_meanflow.config import MAP_CONFIG, STABILITY_MAP_FILENAME
 from path_meanflow.geometry.pointcloud_seg import _crop_local, segment_pointcloud_obstacles
 from path_meanflow.geometry.raster import crossed_cells_ok
 from path_meanflow.perception.raster_inputs import erode_mask_for_vehicle
+from path_meanflow.physics.stability_map import STABILITY_MAP_SEMANTIC_VERSION
 
 
 ROOT = Path(__file__).resolve().parents[2]
-DATA = ROOT / "data/forest_hab_15_9_9p1_yaw_v5_pcseg_test_ca20_20261202"
-DEV = ROOT / "data/datasets/forest_20m_pcseg"
-DIAGNOSTICS = ROOT / "simulation/diagnostics/dataset_test_ca20_20261202"
+DATA = ROOT / "data/datasets/forest_test_ca20"
+DEV = ROOT / "data/datasets/forest_dev"
+DIAGNOSTICS = ROOT / "simulation/benchmarks/ca20_heldout/dataset"
 PLANNER = Path("/home/sdu/uneven_planner")
 PACKAGE = PLANNER / "src/uneven_planner/plan_manager"
 SCRIPTS = PACKAGE / "scripts"
 SOURCE = PLANNER / "dataset/external/forest/forest_ca20_graup/raw/729000_4366000.laz"
-PROTECTED = (DEV.resolve(), (ROOT / "data/datasets/forest_20m_raw_archive").resolve(),
-             ROOT / "data/releases", PLANNER / "dataset/canonical/forest/reviewed_regions")
+PROTECTED = (DEV, ROOT / "data/releases", PLANNER / "dataset/canonical/forest/reviewed_regions")
 EXCLUSION_CENTER = (729539.6771428571, 4366272.643030563)
 EXCLUSION_YAW = 145.5
 SITE_ORIGIN = (729000.0, 4366000.0)
@@ -45,8 +45,9 @@ RESOLUTION, RADIUS = MAP_CONFIG.resolution, 0.2
 SEED = 20261202
 COUNT, PATHS = 100, 10
 PORT = 11422
-CACHE = "stability_map_yaw_v5.npz"
-HEADING = "world_xy_yaw_full_normal_rectangle_v5"
+CACHE = STABILITY_MAP_FILENAME
+HEADING = STABILITY_MAP_SEMANTIC_VERSION
+QUALITY_POLICY = "terrain20m_base4_rawpcd"
 RUNTIME_ENV = {
     "TMPDIR": "/home/sdu/tmp",
     "MPLCONFIGDIR": "/home/sdu/tmp/matplotlib",
@@ -259,6 +260,7 @@ def sample_candidates(work, required, development, rejected=None):
         write_json(meta_file, metadata)
         quality = evaluate(str(stem.with_suffix(".npz")))
         quality.pop("path", None)
+        quality["policy_version"] = QUALITY_POLICY
         metadata["quality"] = quality
         write_json(meta_file, metadata)
         segmentation_metadata = dict(segmented["metadata"], source_file=str(SOURCE),

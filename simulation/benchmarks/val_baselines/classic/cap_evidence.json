@@ -1,0 +1,722 @@
+[
+  {
+    "task": 2,
+    "profile": "CAP before",
+    "metrics": {
+      "arrived": false,
+      "final_pos_err_m": 7.194828371751933,
+      "final_yaw_err_rad": 0.35104898436999094,
+      "max_roll_deg": 4.636906655184762,
+      "max_pitch_deg": 8.96665071593973,
+      "max_tilt_deg": 9.518178384443853,
+      "severe_tilt_gt45": false,
+      "rollover_ge90": false,
+      "timeout_or_immob": true,
+      "termination": "immobile",
+      "collision_with_spawned_obstacle": false,
+      "collided": false,
+      "min_obstacle_clearance_m": -0.0002814290575958722,
+      "gazebo_contact_depth_m": 0.0002814290575958722,
+      "track_err_mean_m": 0.8860092109177583,
+      "track_err_rmse_m": 0.9589192556425734,
+      "track_err_max_m": 1.1334307863145727,
+      "exec_time_s": 17.575999999999993,
+      "plan_time_ms": 4.263320937752724,
+      "setup_time_ms": 3755.0047016702592,
+      "path_length_m": 11.953910524340094,
+      "executed_length_m": 2.968541359608822
+    },
+    "preflight": {
+      "move_base_pid": 3988685,
+      "loaded_planner_libraries": [
+        "/home/sdu/yrf/devel/lib/libteb_local_planner.so"
+      ],
+      "move_base_subscribed_topics": [
+        "/clock",
+        "/move_base/cancel",
+        "/move_base/global_costmap/footprint",
+        "/move_base/goal",
+        "/move_base/local_costmap/footprint",
+        "/move_base_simple/goal",
+        "/mpt/global_path",
+        "/odom",
+        "/subgrid_map",
+        "/tf",
+        "/tf_static"
+      ],
+      "subgrid_transport_connected": true,
+      "proc_maps_entries": [
+        "7fbec4105000-7fbec4193000 r--p 00000000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so",
+        "7fbec4193000-7fbec427e000 r-xp 0008e000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so",
+        "7fbec427e000-7fbec42be000 r--p 00179000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so",
+        "7fbec42be000-7fbec42bf000 ---p 001b9000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so",
+        "7fbec42bf000-7fbec42ca000 r--p 001b9000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so",
+        "7fbec42ca000-7fbec42cd000 rw-p 001c4000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so"
+      ],
+      "local_costmap_verified_lethal_cells": 641,
+      "global_costmap_verified_lethal_cells": 641,
+      "active_parameters": "/home/sdu/MPT/simulation/ros_ws/runtime/gazebo_smoke/fine_costmap/task_2/cap_local/cap_path/active_move_base_parameters.json"
+    },
+    "crash": false
+  },
+  {
+    "task": 0,
+    "profile": "CAP before",
+    "metrics": {
+      "arrived": false,
+      "final_pos_err_m": 1.1504997269622992,
+      "final_yaw_err_rad": 0.664216156369869,
+      "max_roll_deg": 22.59052724657414,
+      "max_pitch_deg": 21.26637640607882,
+      "max_tilt_deg": 22.772849087618678,
+      "severe_tilt_gt45": false,
+      "rollover_ge90": false,
+      "timeout_or_immob": true,
+      "termination": "timeout",
+      "collision_with_spawned_obstacle": false,
+      "collided": false,
+      "min_obstacle_clearance_m": null,
+      "gazebo_contact_depth_m": 0.0,
+      "track_err_mean_m": 0.7180146934143528,
+      "track_err_rmse_m": 0.9725076848075893,
+      "track_err_max_m": 2.02393661989593,
+      "exec_time_s": 60.01999999999998,
+      "plan_time_ms": 3.2815090380609035,
+      "setup_time_ms": 3617.5361308269203,
+      "path_length_m": 10.62842712474619,
+      "executed_length_m": 21.88501048447732
+    },
+    "preflight": {
+      "move_base_pid": 3991808,
+      "loaded_planner_libraries": [
+        "/home/sdu/yrf/devel/lib/libteb_local_planner.so"
+      ],
+      "move_base_subscribed_topics": [
+        "/clock",
+        "/move_base/cancel",
+        "/move_base/global_costmap/footprint",
+        "/move_base/goal",
+        "/move_base/local_costmap/footprint",
+        "/move_base_simple/goal",
+        "/mpt/global_path",
+        "/odom",
+        "/subgrid_map",
+        "/tf",
+        "/tf_static"
+      ],
+      "subgrid_transport_connected": true,
+      "proc_maps_entries": [
+        "7f670b608000-7f670b696000 r--p 00000000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so",
+        "7f670b696000-7f670b781000 r-xp 0008e000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so",
+        "7f670b781000-7f670b7c1000 r--p 00179000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so",
+        "7f670b7c1000-7f670b7c2000 ---p 001b9000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so",
+        "7f670b7c2000-7f670b7cd000 r--p 001b9000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so",
+        "7f670b7cd000-7f670b7d0000 rw-p 001c4000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so"
+      ],
+      "local_costmap_verified_lethal_cells": 0,
+      "global_costmap_verified_lethal_cells": 0,
+      "active_parameters": "/home/sdu/MPT/simulation/ros_ws/runtime/gazebo_smoke/fine_costmap/task_0/cap_local/cap_path/active_move_base_parameters.json"
+    },
+    "crash": false
+  },
+  {
+    "task": 1,
+    "profile": "CAP before",
+    "metrics": {
+      "arrived": false,
+      "final_pos_err_m": 10.8141691165973,
+      "final_yaw_err_rad": 0.22353498660227777,
+      "max_roll_deg": 35.94227964859697,
+      "max_pitch_deg": 39.980616993942284,
+      "max_tilt_deg": 40.8416315438067,
+      "severe_tilt_gt45": false,
+      "rollover_ge90": false,
+      "timeout_or_immob": true,
+      "termination": "timeout",
+      "collision_with_spawned_obstacle": false,
+      "collided": false,
+      "min_obstacle_clearance_m": 1.4824066181621887,
+      "gazebo_contact_depth_m": 0.0,
+      "track_err_mean_m": 4.897231530970788,
+      "track_err_rmse_m": 6.127928146063536,
+      "track_err_max_m": 10.766156437595594,
+      "exec_time_s": 60.004999999999995,
+      "plan_time_ms": 2.758348360657692,
+      "setup_time_ms": 3700.045845936984,
+      "path_length_m": 9.959797974644665,
+      "executed_length_m": 17.92547805943504
+    },
+    "preflight": {
+      "move_base_pid": 3995668,
+      "loaded_planner_libraries": [
+        "/home/sdu/yrf/devel/lib/libteb_local_planner.so"
+      ],
+      "move_base_subscribed_topics": [
+        "/clock",
+        "/move_base/cancel",
+        "/move_base/global_costmap/footprint",
+        "/move_base/goal",
+        "/move_base/local_costmap/footprint",
+        "/move_base_simple/goal",
+        "/mpt/global_path",
+        "/odom",
+        "/subgrid_map",
+        "/tf",
+        "/tf_static"
+      ],
+      "subgrid_transport_connected": true,
+      "proc_maps_entries": [
+        "7f67f2162000-7f67f21f0000 r--p 00000000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so",
+        "7f67f21f0000-7f67f22db000 r-xp 0008e000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so",
+        "7f67f22db000-7f67f231b000 r--p 00179000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so",
+        "7f67f231b000-7f67f231c000 ---p 001b9000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so",
+        "7f67f231c000-7f67f2327000 r--p 001b9000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so",
+        "7f67f2327000-7f67f232a000 rw-p 001c4000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so"
+      ],
+      "local_costmap_verified_lethal_cells": 392,
+      "global_costmap_verified_lethal_cells": 392,
+      "active_parameters": "/home/sdu/MPT/simulation/ros_ws/runtime/gazebo_smoke/fine_costmap/task_1/cap_local/cap_path/active_move_base_parameters.json"
+    },
+    "crash": false
+  },
+  {
+    "task": 2,
+    "profile": "CAP 1.0 m",
+    "metrics": {
+      "arrived": false,
+      "final_pos_err_m": 1.1261976371711868,
+      "final_yaw_err_rad": 1.1327017725210393,
+      "max_roll_deg": 41.47105936105324,
+      "max_pitch_deg": 39.90783287503291,
+      "max_tilt_deg": 44.666261079565665,
+      "severe_tilt_gt45": false,
+      "rollover_ge90": false,
+      "timeout_or_immob": true,
+      "termination": "immobile",
+      "collision_with_spawned_obstacle": false,
+      "collided": false,
+      "min_obstacle_clearance_m": 0.9410849895197901,
+      "gazebo_contact_depth_m": 0.0,
+      "track_err_mean_m": 0.7070318064001002,
+      "track_err_rmse_m": 0.8280874250718946,
+      "track_err_max_m": 1.6191049317681734,
+      "exec_time_s": 56.482,
+      "plan_time_ms": 4.263320937752724,
+      "setup_time_ms": 3631.1672553420067,
+      "path_length_m": 11.953910524340094,
+      "executed_length_m": 15.89446954477302
+    },
+    "preflight": {
+      "move_base_pid": 44998,
+      "loaded_planner_libraries": [
+        "/home/sdu/yrf/devel/lib/libteb_local_planner.so"
+      ],
+      "move_base_subscribed_topics": [
+        "/clock",
+        "/move_base/cancel",
+        "/move_base/global_costmap/footprint",
+        "/move_base/goal",
+        "/move_base/local_costmap/footprint",
+        "/move_base_simple/goal",
+        "/mpt/global_path",
+        "/odom",
+        "/subgrid_map",
+        "/tf",
+        "/tf_static"
+      ],
+      "subgrid_transport_connected": true,
+      "proc_maps_entries": [
+        "7f82cc03d000-7f82cc0cb000 r--p 00000000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so",
+        "7f82cc0cb000-7f82cc1b6000 r-xp 0008e000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so",
+        "7f82cc1b6000-7f82cc1f6000 r--p 00179000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so",
+        "7f82cc1f6000-7f82cc1f7000 ---p 001b9000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so",
+        "7f82cc1f7000-7f82cc202000 r--p 001b9000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so",
+        "7f82cc202000-7f82cc205000 rw-p 001c4000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so"
+      ],
+      "local_costmap_verified_lethal_cells": 641,
+      "global_costmap_verified_lethal_cells": 641,
+      "active_parameters": "/home/sdu/MPT/simulation/ros_ws/runtime/val_baselines/classic/cap_calibrated/task_2/cap_local/cap_path/active_move_base_parameters.json"
+    },
+    "crash": false
+  },
+  {
+    "task": 0,
+    "profile": "CAP 1.0 m",
+    "metrics": {
+      "arrived": false,
+      "final_pos_err_m": 9.916298794157028,
+      "final_yaw_err_rad": 0.7444570462541567,
+      "max_roll_deg": 28.889931261603763,
+      "max_pitch_deg": 34.9614743793494,
+      "max_tilt_deg": 38.807563118202005,
+      "severe_tilt_gt45": false,
+      "rollover_ge90": false,
+      "timeout_or_immob": false,
+      "termination": "native_sigsegv",
+      "collision_with_spawned_obstacle": false,
+      "collided": false,
+      "min_obstacle_clearance_m": null,
+      "gazebo_contact_depth_m": 0,
+      "track_err_mean_m": 4.351688476112598,
+      "track_err_rmse_m": 5.147743200104345,
+      "track_err_max_m": 9.747806563868178,
+      "exec_time_s": 49.61699999999999,
+      "plan_time_ms": 0,
+      "setup_time_ms": 0,
+      "path_length_m": 10.62842712474619,
+      "executed_length_m": 14.793125187486332
+    },
+    "preflight": {
+      "move_base_pid": 46576,
+      "loaded_planner_libraries": [
+        "/home/sdu/yrf/devel/lib/libteb_local_planner.so"
+      ],
+      "move_base_subscribed_topics": [
+        "/clock",
+        "/move_base/cancel",
+        "/move_base/global_costmap/footprint",
+        "/move_base/goal",
+        "/move_base/local_costmap/footprint",
+        "/move_base_simple/goal",
+        "/mpt/global_path",
+        "/odom",
+        "/subgrid_map",
+        "/tf",
+        "/tf_static"
+      ],
+      "subgrid_transport_connected": true,
+      "proc_maps_entries": [
+        "7f83e808e000-7f83e811c000 r--p 00000000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so",
+        "7f83e811c000-7f83e8207000 r-xp 0008e000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so",
+        "7f83e8207000-7f83e8247000 r--p 00179000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so",
+        "7f83e8247000-7f83e8248000 ---p 001b9000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so",
+        "7f83e8248000-7f83e8253000 r--p 001b9000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so",
+        "7f83e8253000-7f83e8256000 rw-p 001c4000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so"
+      ],
+      "local_costmap_verified_lethal_cells": 0,
+      "global_costmap_verified_lethal_cells": 0,
+      "active_parameters": "/home/sdu/MPT/simulation/ros_ws/runtime/val_baselines/classic/cap_calibrated/task_0/cap_local/cap_path/active_move_base_parameters.json"
+    },
+    "crash": true
+  },
+  {
+    "task": 1,
+    "profile": "CAP 1.0 m",
+    "metrics": {
+      "arrived": false,
+      "final_pos_err_m": 6.329777880834763,
+      "final_yaw_err_rad": 2.765495600062476,
+      "max_roll_deg": 23.56550347464202,
+      "max_pitch_deg": 21.5344057549773,
+      "max_tilt_deg": 23.65983685984762,
+      "severe_tilt_gt45": false,
+      "rollover_ge90": false,
+      "timeout_or_immob": true,
+      "termination": "timeout",
+      "collision_with_spawned_obstacle": false,
+      "collided": false,
+      "min_obstacle_clearance_m": 0.3930714341867392,
+      "gazebo_contact_depth_m": 0.0,
+      "track_err_mean_m": 1.6841459457001313,
+      "track_err_rmse_m": 2.0998618644167335,
+      "track_err_max_m": 4.5851910911371005,
+      "exec_time_s": 60.00399999999999,
+      "plan_time_ms": 2.758348360657692,
+      "setup_time_ms": 3671.67478101328,
+      "path_length_m": 9.959797974644665,
+      "executed_length_m": 46.24875870941833
+    },
+    "preflight": {
+      "move_base_pid": 48030,
+      "loaded_planner_libraries": [
+        "/home/sdu/yrf/devel/lib/libteb_local_planner.so"
+      ],
+      "move_base_subscribed_topics": [
+        "/clock",
+        "/move_base/cancel",
+        "/move_base/global_costmap/footprint",
+        "/move_base/goal",
+        "/move_base/local_costmap/footprint",
+        "/move_base_simple/goal",
+        "/mpt/global_path",
+        "/odom",
+        "/subgrid_map",
+        "/tf",
+        "/tf_static"
+      ],
+      "subgrid_transport_connected": true,
+      "proc_maps_entries": [
+        "7f1314449000-7f13144d7000 r--p 00000000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so",
+        "7f13144d7000-7f13145c2000 r-xp 0008e000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so",
+        "7f13145c2000-7f1314602000 r--p 00179000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so",
+        "7f1314602000-7f1314603000 ---p 001b9000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so",
+        "7f1314603000-7f131460e000 r--p 001b9000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so",
+        "7f131460e000-7f1314611000 rw-p 001c4000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so"
+      ],
+      "local_costmap_verified_lethal_cells": 392,
+      "global_costmap_verified_lethal_cells": 392,
+      "active_parameters": "/home/sdu/MPT/simulation/ros_ws/runtime/val_baselines/classic/cap_calibrated/task_1/cap_local/cap_path/active_move_base_parameters.json"
+    },
+    "crash": false
+  },
+  {
+    "task": 2,
+    "profile": "CAP 1.5 m",
+    "metrics": {
+      "arrived": false,
+      "final_pos_err_m": 7.991338009121714,
+      "final_yaw_err_rad": 1.1585284784972132,
+      "max_roll_deg": 4.771447864801828,
+      "max_pitch_deg": 5.25290086069744,
+      "max_tilt_deg": 5.817709811784206,
+      "severe_tilt_gt45": false,
+      "rollover_ge90": false,
+      "timeout_or_immob": true,
+      "termination": "immobile",
+      "collision_with_spawned_obstacle": false,
+      "collided": false,
+      "min_obstacle_clearance_m": 0.6484955568503832,
+      "gazebo_contact_depth_m": 0.0,
+      "track_err_mean_m": 0.5231597002795941,
+      "track_err_rmse_m": 0.5668230775173811,
+      "track_err_max_m": 0.8432219199173598,
+      "exec_time_s": 15.005,
+      "plan_time_ms": 4.263320937752724,
+      "setup_time_ms": 3799.4293216615915,
+      "path_length_m": 11.953910524340094,
+      "executed_length_m": 2.397500116389422
+    },
+    "preflight": {
+      "move_base_pid": 50942,
+      "loaded_planner_libraries": [
+        "/home/sdu/yrf/devel/lib/libteb_local_planner.so"
+      ],
+      "move_base_subscribed_topics": [
+        "/clock",
+        "/move_base/cancel",
+        "/move_base/global_costmap/footprint",
+        "/move_base/goal",
+        "/move_base/local_costmap/footprint",
+        "/move_base_simple/goal",
+        "/mpt/global_path",
+        "/odom",
+        "/subgrid_map",
+        "/tf",
+        "/tf_static"
+      ],
+      "subgrid_transport_connected": true,
+      "proc_maps_entries": [
+        "7fdec09ff000-7fdec0a8d000 r--p 00000000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so",
+        "7fdec0a8d000-7fdec0b78000 r-xp 0008e000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so",
+        "7fdec0b78000-7fdec0bb8000 r--p 00179000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so",
+        "7fdec0bb8000-7fdec0bb9000 ---p 001b9000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so",
+        "7fdec0bb9000-7fdec0bc4000 r--p 001b9000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so",
+        "7fdec0bc4000-7fdec0bc7000 rw-p 001c4000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so"
+      ],
+      "local_costmap_verified_lethal_cells": 641,
+      "global_costmap_verified_lethal_cells": 641,
+      "active_parameters": "/home/sdu/MPT/simulation/ros_ws/runtime/val_baselines/classic/cap_calibrated_sep15/task_2/cap_local/cap_path/active_move_base_parameters.json"
+    },
+    "crash": false
+  },
+  {
+    "task": 0,
+    "profile": "CAP 1.5 m",
+    "metrics": {
+      "arrived": false,
+      "final_pos_err_m": 12.279247157532508,
+      "final_yaw_err_rad": 0.7346872351439893,
+      "max_roll_deg": 27.965939737761897,
+      "max_pitch_deg": 34.59842284458068,
+      "max_tilt_deg": 39.37088156765291,
+      "severe_tilt_gt45": false,
+      "rollover_ge90": false,
+      "timeout_or_immob": true,
+      "termination": "timeout",
+      "collision_with_spawned_obstacle": false,
+      "collided": false,
+      "min_obstacle_clearance_m": null,
+      "gazebo_contact_depth_m": 0.0,
+      "track_err_mean_m": 5.496510821430064,
+      "track_err_rmse_m": 6.52718447898755,
+      "track_err_max_m": 12.192504846091971,
+      "exec_time_s": 60.018,
+      "plan_time_ms": 3.2815090380609035,
+      "setup_time_ms": 3628.0246637761593,
+      "path_length_m": 10.62842712474619,
+      "executed_length_m": 17.943026853587877
+    },
+    "preflight": {
+      "move_base_pid": 51666,
+      "loaded_planner_libraries": [
+        "/home/sdu/yrf/devel/lib/libteb_local_planner.so"
+      ],
+      "move_base_subscribed_topics": [
+        "/clock",
+        "/move_base/cancel",
+        "/move_base/global_costmap/footprint",
+        "/move_base/goal",
+        "/move_base/local_costmap/footprint",
+        "/move_base_simple/goal",
+        "/mpt/global_path",
+        "/odom",
+        "/subgrid_map",
+        "/tf",
+        "/tf_static"
+      ],
+      "subgrid_transport_connected": true,
+      "proc_maps_entries": [
+        "7f7325e05000-7f7325e93000 r--p 00000000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so",
+        "7f7325e93000-7f7325f7e000 r-xp 0008e000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so",
+        "7f7325f7e000-7f7325fbe000 r--p 00179000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so",
+        "7f7325fbe000-7f7325fbf000 ---p 001b9000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so",
+        "7f7325fbf000-7f7325fca000 r--p 001b9000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so",
+        "7f7325fca000-7f7325fcd000 rw-p 001c4000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so"
+      ],
+      "local_costmap_verified_lethal_cells": 0,
+      "global_costmap_verified_lethal_cells": 0,
+      "active_parameters": "/home/sdu/MPT/simulation/ros_ws/runtime/val_baselines/classic/cap_calibrated_sep15/task_0/cap_local/cap_path/active_move_base_parameters.json"
+    },
+    "crash": false
+  },
+  {
+    "task": 1,
+    "profile": "CAP 1.5 m",
+    "metrics": {
+      "arrived": false,
+      "final_pos_err_m": 6.59473849148638,
+      "final_yaw_err_rad": 1.079148486233977,
+      "max_roll_deg": 22.16114589933688,
+      "max_pitch_deg": 20.90186041584321,
+      "max_tilt_deg": 22.588986128569985,
+      "severe_tilt_gt45": false,
+      "rollover_ge90": false,
+      "timeout_or_immob": true,
+      "termination": "timeout",
+      "collision_with_spawned_obstacle": false,
+      "collided": false,
+      "min_obstacle_clearance_m": 0.2140389356630877,
+      "gazebo_contact_depth_m": 0.0,
+      "track_err_mean_m": 1.321420672696446,
+      "track_err_rmse_m": 1.7790940678180196,
+      "track_err_max_m": 4.470871382153452,
+      "exec_time_s": 60.02200000000002,
+      "plan_time_ms": 2.758348360657692,
+      "setup_time_ms": 3703.938011545688,
+      "path_length_m": 9.959797974644665,
+      "executed_length_m": 48.23812868122137
+    },
+    "preflight": {
+      "move_base_pid": 53349,
+      "loaded_planner_libraries": [
+        "/home/sdu/yrf/devel/lib/libteb_local_planner.so"
+      ],
+      "move_base_subscribed_topics": [
+        "/clock",
+        "/move_base/cancel",
+        "/move_base/global_costmap/footprint",
+        "/move_base/goal",
+        "/move_base/local_costmap/footprint",
+        "/move_base_simple/goal",
+        "/mpt/global_path",
+        "/odom",
+        "/subgrid_map",
+        "/tf",
+        "/tf_static"
+      ],
+      "subgrid_transport_connected": true,
+      "proc_maps_entries": [
+        "7f81ce606000-7f81ce694000 r--p 00000000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so",
+        "7f81ce694000-7f81ce77f000 r-xp 0008e000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so",
+        "7f81ce77f000-7f81ce7bf000 r--p 00179000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so",
+        "7f81ce7bf000-7f81ce7c0000 ---p 001b9000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so",
+        "7f81ce7c0000-7f81ce7cb000 r--p 001b9000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so",
+        "7f81ce7cb000-7f81ce7ce000 rw-p 001c4000 103:04 2133625                   /home/sdu/yrf/devel/lib/libteb_local_planner.so"
+      ],
+      "local_costmap_verified_lethal_cells": 392,
+      "global_costmap_verified_lethal_cells": 392,
+      "active_parameters": "/home/sdu/MPT/simulation/ros_ws/runtime/val_baselines/classic/cap_calibrated_sep15/task_1/cap_local/cap_path/active_move_base_parameters.json"
+    },
+    "crash": false
+  },
+  {
+    "task": 2,
+    "profile": "Strict + Path MeanFlow",
+    "metrics": {
+      "arrived": true,
+      "final_pos_err_m": 0.29850838136473173,
+      "final_yaw_err_rad": 0.019925036424034644,
+      "max_roll_deg": 24.003444526313398,
+      "max_pitch_deg": 28.227630916447637,
+      "max_tilt_deg": 30.252376088694717,
+      "severe_tilt_gt45": false,
+      "rollover_ge90": false,
+      "timeout_or_immob": false,
+      "termination": "controller_succeeded",
+      "collision_with_spawned_obstacle": false,
+      "collided": false,
+      "min_obstacle_clearance_m": 0.061932725314873475,
+      "gazebo_contact_depth_m": 0.0,
+      "track_err_mean_m": 0.024471743149170173,
+      "track_err_rmse_m": 0.03256505406761345,
+      "track_err_max_m": 0.09390564305665078,
+      "exec_time_s": 13.501,
+      "plan_time_ms": 21.556733641773462,
+      "setup_time_ms": 3625.640932004899,
+      "path_length_m": 10.149354934692383,
+      "executed_length_m": 9.86139993104939
+    },
+    "preflight": {
+      "move_base_pid": 3986427,
+      "loaded_planner_libraries": [
+        "/opt/ros/noetic/lib/libteb_local_planner.so"
+      ],
+      "move_base_subscribed_topics": [
+        "/clock",
+        "/move_base/TebLocalPlannerROS/obstacles",
+        "/move_base/TebLocalPlannerROS/via_points",
+        "/move_base/cancel",
+        "/move_base/global_costmap/footprint",
+        "/move_base/goal",
+        "/move_base/local_costmap/footprint",
+        "/move_base_simple/goal",
+        "/mpt/global_path",
+        "/odom",
+        "/tf",
+        "/tf_static"
+      ],
+      "subgrid_transport_connected": false,
+      "proc_maps_entries": [
+        "7f977014c000-7f97701d4000 r--p 00000000 103:03 148934                    /opt/ros/noetic/lib/libteb_local_planner.so",
+        "7f97701d4000-7f97702a6000 r-xp 00088000 103:03 148934                    /opt/ros/noetic/lib/libteb_local_planner.so",
+        "7f97702a6000-7f97702e1000 r--p 0015a000 103:03 148934                    /opt/ros/noetic/lib/libteb_local_planner.so",
+        "7f97702e1000-7f97702ec000 r--p 00194000 103:03 148934                    /opt/ros/noetic/lib/libteb_local_planner.so",
+        "7f97702ec000-7f97702ef000 rw-p 0019f000 103:03 148934                    /opt/ros/noetic/lib/libteb_local_planner.so"
+      ],
+      "local_costmap_verified_lethal_cells": 641,
+      "global_costmap_verified_lethal_cells": 641,
+      "active_parameters": "/home/sdu/MPT/simulation/ros_ws/runtime/gazebo_smoke/fine_costmap/task_2/strict/good_path/active_move_base_parameters.json"
+    },
+    "crash": false
+  },
+  {
+    "task": 0,
+    "profile": "Strict + Path MeanFlow",
+    "metrics": {
+      "arrived": true,
+      "final_pos_err_m": 0.3102075174068694,
+      "final_yaw_err_rad": 0.0944232064236555,
+      "max_roll_deg": 29.858095575525407,
+      "max_pitch_deg": 30.9531043325455,
+      "max_tilt_deg": 31.250383825351044,
+      "severe_tilt_gt45": false,
+      "rollover_ge90": false,
+      "timeout_or_immob": false,
+      "termination": "controller_succeeded",
+      "collision_with_spawned_obstacle": false,
+      "collided": false,
+      "min_obstacle_clearance_m": null,
+      "gazebo_contact_depth_m": 0.0,
+      "track_err_mean_m": 0.07108096343625828,
+      "track_err_rmse_m": 0.09911792282280496,
+      "track_err_max_m": 0.21190370703100778,
+      "exec_time_s": 13.158999999999992,
+      "plan_time_ms": 183.7717671878636,
+      "setup_time_ms": 3539.451308082789,
+      "path_length_m": 10.437437057495117,
+      "executed_length_m": 10.011119311095515
+    },
+    "preflight": {
+      "move_base_pid": 3989414,
+      "loaded_planner_libraries": [
+        "/opt/ros/noetic/lib/libteb_local_planner.so"
+      ],
+      "move_base_subscribed_topics": [
+        "/clock",
+        "/move_base/TebLocalPlannerROS/obstacles",
+        "/move_base/TebLocalPlannerROS/via_points",
+        "/move_base/cancel",
+        "/move_base/global_costmap/footprint",
+        "/move_base/goal",
+        "/move_base/local_costmap/footprint",
+        "/move_base_simple/goal",
+        "/mpt/global_path",
+        "/odom",
+        "/tf",
+        "/tf_static"
+      ],
+      "subgrid_transport_connected": false,
+      "proc_maps_entries": [
+        "7f36b9a54000-7f36b9adc000 r--p 00000000 103:03 148934                    /opt/ros/noetic/lib/libteb_local_planner.so",
+        "7f36b9adc000-7f36b9bae000 r-xp 00088000 103:03 148934                    /opt/ros/noetic/lib/libteb_local_planner.so",
+        "7f36b9bae000-7f36b9be9000 r--p 0015a000 103:03 148934                    /opt/ros/noetic/lib/libteb_local_planner.so",
+        "7f36b9be9000-7f36b9bf4000 r--p 00194000 103:03 148934                    /opt/ros/noetic/lib/libteb_local_planner.so",
+        "7f36b9bf4000-7f36b9bf7000 rw-p 0019f000 103:03 148934                    /opt/ros/noetic/lib/libteb_local_planner.so"
+      ],
+      "local_costmap_verified_lethal_cells": 0,
+      "global_costmap_verified_lethal_cells": 0,
+      "active_parameters": "/home/sdu/MPT/simulation/ros_ws/runtime/gazebo_smoke/fine_costmap/task_0/strict/good_path/active_move_base_parameters.json"
+    },
+    "crash": false
+  },
+  {
+    "task": 1,
+    "profile": "Strict + Path MeanFlow",
+    "metrics": {
+      "arrived": true,
+      "final_pos_err_m": 0.31811825990096315,
+      "final_yaw_err_rad": 0.02938076925956761,
+      "max_roll_deg": 14.072593374819208,
+      "max_pitch_deg": 19.63947692064215,
+      "max_tilt_deg": 21.112630493683987,
+      "severe_tilt_gt45": false,
+      "rollover_ge90": false,
+      "timeout_or_immob": false,
+      "termination": "controller_succeeded",
+      "collision_with_spawned_obstacle": false,
+      "collided": false,
+      "min_obstacle_clearance_m": 0.3504330642881078,
+      "gazebo_contact_depth_m": 0.0,
+      "track_err_mean_m": 0.08261269371425288,
+      "track_err_rmse_m": 0.10458807264674813,
+      "track_err_max_m": 0.23549109838974125,
+      "exec_time_s": 11.911999999999978,
+      "plan_time_ms": 21.392283961176872,
+      "setup_time_ms": 3589.2550069838762,
+      "path_length_m": 9.473201751708984,
+      "executed_length_m": 8.951959701312468
+    },
+    "preflight": {
+      "move_base_pid": 3993452,
+      "loaded_planner_libraries": [
+        "/opt/ros/noetic/lib/libteb_local_planner.so"
+      ],
+      "move_base_subscribed_topics": [
+        "/clock",
+        "/move_base/TebLocalPlannerROS/obstacles",
+        "/move_base/TebLocalPlannerROS/via_points",
+        "/move_base/cancel",
+        "/move_base/global_costmap/footprint",
+        "/move_base/goal",
+        "/move_base/local_costmap/footprint",
+        "/move_base_simple/goal",
+        "/mpt/global_path",
+        "/odom",
+        "/tf",
+        "/tf_static"
+      ],
+      "subgrid_transport_connected": false,
+      "proc_maps_entries": [
+        "7fbc8855c000-7fbc885e4000 r--p 00000000 103:03 148934                    /opt/ros/noetic/lib/libteb_local_planner.so",
+        "7fbc885e4000-7fbc886b6000 r-xp 00088000 103:03 148934                    /opt/ros/noetic/lib/libteb_local_planner.so",
+        "7fbc886b6000-7fbc886f1000 r--p 0015a000 103:03 148934                    /opt/ros/noetic/lib/libteb_local_planner.so",
+        "7fbc886f1000-7fbc886fc000 r--p 00194000 103:03 148934                    /opt/ros/noetic/lib/libteb_local_planner.so",
+        "7fbc886fc000-7fbc886ff000 rw-p 0019f000 103:03 148934                    /opt/ros/noetic/lib/libteb_local_planner.so"
+      ],
+      "local_costmap_verified_lethal_cells": 392,
+      "global_costmap_verified_lethal_cells": 392,
+      "active_parameters": "/home/sdu/MPT/simulation/ros_ws/runtime/gazebo_smoke/fine_costmap/task_1/strict/good_path/active_move_base_parameters.json"
+    },
+    "crash": false
+  }
+]

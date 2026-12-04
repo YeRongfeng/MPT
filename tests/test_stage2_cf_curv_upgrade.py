@@ -301,34 +301,34 @@ def test_stage2_resume_replays_data_and_pairing_streams(tmp_path, monkeypatch, s
     save_checkpoint(prior, model, {}, stage="stage1", observation="uav_survey",
                     safety_cost_config=SAFETY_COST_CONFIG.to_dict(),
                     stage1_environment_split={"train": ["env"], "validation": ["env"]})
-    config = load_training_config("configs/train/stage2_forest_cf_curv_pilot_r2.yaml", "stage2", dict(
+    config = load_training_config("configs/train/stage2_forest_cf_curv_full.yaml", "stage2", dict(
         prior_checkpoint=str(prior), output=str(tmp_path / "full"), validation_contexts=1,
-        max_updates=5, eval_every_updates=1, milestone_updates=(2, 5),
+        max_updates=5, eval_every_updates=1, milestone_updates=(2, 5), optimizer_milestone_updates=(2, 5),
     ))
     train_stage2(config, "cpu")
-    pilot = replace(config, output=tmp_path / "pilot", max_updates=2)
-    train_stage2(pilot, "cpu")
-    source = pilot.output / "u2.pth"
+    first_segment = replace(config, output=tmp_path / "first_segment", max_updates=2)
+    train_stage2(first_segment, "cpu")
+    source = first_segment.output / "step_2.pth"
     if separate_output:
-        pilot_artifacts = {path: path.read_bytes() for path in pilot.output.iterdir()}
-        recipe = "configs/train/stage2_forest_cf_curv_pilot_r2.yaml"
+        segment_artifacts = {path: path.read_bytes() for path in first_segment.output.iterdir()}
+        recipe = "configs/train/stage2_forest_cf_curv_full.yaml"
         resumed = load_training_config(recipe, "stage2", dict(
             prior_checkpoint=str(prior), resume_checkpoint=str(source), output=str(tmp_path / "resumed"),
             validation_contexts=1, max_updates=5, eval_every_updates=1, milestone_updates=(4, 5),
             optimizer_milestone_updates=(5,),
         ))
         train_stage2(resumed, "cpu")
-        assert {path: path.read_bytes() for path in pilot.output.iterdir()} == pilot_artifacts
-        assert (pilot.output / "stage2_best.pth").read_bytes() == (resumed.output / "stage2_best.pth").read_bytes()
-        assert "optimizer_state_dict" not in load_checkpoint(resumed.output / "u4.pth")
+        assert {path: path.read_bytes() for path in first_segment.output.iterdir()} == segment_artifacts
+        assert (first_segment.output / "stage2_best.pth").read_bytes() == (resumed.output / "stage2_best.pth").read_bytes()
+        assert "optimizer_state_dict" not in load_checkpoint(resumed.output / "step_4.pth")
     else:
-        resumed = replace(config, output=pilot.output)
+        resumed = replace(config, output=first_segment.output)
         train_stage2(resumed, "cpu", resume_checkpoint=source)
 
     full_history, resumed_history = [json.loads((run.output / "history.json").read_text())
                                      for run in (config, resumed)]
     assert full_history == resumed_history
-    full, continued = [load_checkpoint(run.output / "u5.pth") for run in (config, resumed)]
+    full, continued = [load_checkpoint(run.output / "step_5.pth") for run in (config, resumed)]
     assert full["stage2_global_update"] == continued["stage2_global_update"] == 5
     torch.testing.assert_close(full["optimizer_state_dict"], continued["optimizer_state_dict"], rtol=0, atol=0)
     for name in ("baseline_validation", "paired_baseline", "fixed_validation_indices", "stage1_environment_split",

@@ -254,7 +254,7 @@ def train_stage2(config, device, *, resume_checkpoint=None):
     source_run = None if resume_checkpoint is None else Path(resume_checkpoint).resolve().parent
     new_output = source_run != output.resolve()
     if new_output and (any(output.glob("stage2_*.pth")) or any(
-        (output / f"u{update}.pth").exists() for update in config.milestone_updates
+        (output / f"step_{update}.pth").exists() for update in config.milestone_updates
     )):
         raise FileExistsError(f"Stage 2 output already contains checkpoints: {output}")
     if resume_checkpoint is None:
@@ -408,7 +408,7 @@ def train_stage2(config, device, *, resume_checkpoint=None):
                     save("stage2_best.pth", scores, epoch)
                 save("stage2_last.pth", scores, epoch)
                 if milestone:
-                    save(f"u{update}.pth", scores, epoch,
+                    save(f"step_{update}.pth", scores, epoch,
                          save_optimizer=(config.optimizer_milestone_updates is None
                                          or update in config.optimizer_milestone_updates))
                 record = dict(update=update, epoch=epoch, validation=scores, admissible=admissible)

@@ -19,7 +19,7 @@ from path_meanflow.config import (
     CANONICAL_MAP_CONFIG,
     MAP_CONFIG,
 )
-from path_meanflow.inference.planner import CANONICALIZATION_SEMANTICS, load_inference_model
+from path_meanflow.inference.planner import load_inference_model
 from path_meanflow.perception.raster_inputs import forest_checkpoint_normals
 
 
@@ -59,43 +59,36 @@ def plan_path_meanflow(
     physical_goal = torch.as_tensor(
         task.goal, dtype=torch.float32, device=torch_device
     )
-    uses_canonical_frame = (
-        ckpt.get("canonicalization_semantics") == CANONICALIZATION_SEMANTICS
+    canonical_normals = canonicalize_map(
+        torch.from_numpy(normals).permute(2, 0, 1).to(torch_device),
+        physical_start,
+        physical_goal,
+        source_bounds=MAP_CONFIG.bounds,
+        output_bounds=CANONICAL_MAP_CONFIG.bounds,
+        output_size=CANONICAL_MAP_CONFIG.map_shape,
+        normal_channels=(0, 1, 2),
     )
-    if uses_canonical_frame:
-        canonical_normals = canonicalize_map(
-            torch.from_numpy(normals).permute(2, 0, 1).to(torch_device),
-            physical_start,
-            physical_goal,
-            source_bounds=MAP_CONFIG.bounds,
-            output_bounds=CANONICAL_MAP_CONFIG.bounds,
-            output_size=CANONICAL_MAP_CONFIG.map_shape,
-            normal_channels=(0, 1, 2),
-        )
-        canonical_mask = canonicalize_map(
-            torch.from_numpy(mask).unsqueeze(0).to(torch_device),
-            physical_start,
-            physical_goal,
-            source_bounds=MAP_CONFIG.bounds,
-            output_bounds=CANONICAL_MAP_CONFIG.bounds,
-            output_size=CANONICAL_MAP_CONFIG.map_shape,
-            normal_channels=None,
-            mode="nearest",
-        )
-        normals = canonical_normals.values.permute(1, 2, 0).cpu().numpy()
-        mask = (
-            (canonical_mask.values.squeeze(0) > 0.5)
-            & (canonical_normals.valid_mask.squeeze(0) > 0.999)
-        ).float().cpu().numpy()
-        start = canonicalize_pose(
-            physical_start, physical_start, physical_goal
-        )
-        goal = canonicalize_pose(
-            physical_goal, physical_start, physical_goal
-        )
-    else:
-        start = physical_start
-        goal = physical_goal
+    canonical_mask = canonicalize_map(
+        torch.from_numpy(mask).unsqueeze(0).to(torch_device),
+        physical_start,
+        physical_goal,
+        source_bounds=MAP_CONFIG.bounds,
+        output_bounds=CANONICAL_MAP_CONFIG.bounds,
+        output_size=CANONICAL_MAP_CONFIG.map_shape,
+        normal_channels=None,
+        mode="nearest",
+    )
+    normals = canonical_normals.values.permute(1, 2, 0).cpu().numpy()
+    mask = (
+        (canonical_mask.values.squeeze(0) > 0.5)
+        & (canonical_normals.valid_mask.squeeze(0) > 0.999)
+    ).float().cpu().numpy()
+    start = canonicalize_pose(
+        physical_start, physical_start, physical_goal
+    )
+    goal = canonicalize_pose(
+        physical_goal, physical_start, physical_goal
+    )
 
     map_input = torch.from_numpy(
         build_masked_normal_input(
@@ -132,10 +125,7 @@ def plan_path_meanflow(
     pose = torch.cat(
         (geometry["position"][0], geometry["yaw"][0].unsqueeze(-1)), dim=-1
     )
-    if uses_canonical_frame:
-        pose = decanonicalize_trajectory(
-            pose, physical_start, physical_goal
-        )
+    pose = decanonicalize_trajectory(pose, physical_start, physical_goal)
     path = pose.detach().cpu().numpy().astype(np.float32)
     return {
         "found": True,
@@ -162,7 +152,7 @@ def _plan_canonical_observation(task, model, checkpoint, device, source_seed, co
     started = perf_counter()
     seed = int(source_seed) + int(task.path_id) * 1_000_003
     try:
-        map_input, start, goal, world_start, world_goal, canonical = _prepare_inputs(
+        map_input, start, goal, world_start, world_goal = _prepare_inputs(
             model, checkpoint, device, task.visible_normals, task.mask, task.start, task.goal, seed,
             visible_only=count > 1,
         )
@@ -192,8 +182,7 @@ def _plan_canonical_observation(task, model, checkpoint, device, source_seed, co
         index, found = int(selection.item()), bool(passed.item())
         gate_count = int(scores["gate_all_ok"].sum().item())
     pose = torch.cat((geometry["position"][index], geometry["yaw"][index, :, None]), dim=1)
-    if canonical:
-        pose = decanonicalize_trajectory(pose, world_start, world_goal)
+    pose = decanonicalize_trajectory(pose, world_start, world_goal)
     path = pose.cpu().numpy()
     curvature = geometry["curvature"][index].cpu().numpy()
     audit = audit[index].cpu().numpy()

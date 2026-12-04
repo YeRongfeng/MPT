@@ -1,0 +1,5 @@
+<library path="lib/libmpt_upstream_teb">
+  <class name="mpt_upstream_teb/TebLocalPlannerROS" type="teb_local_planner::TebLocalPlannerROS" base_class_type="nav_core::BaseLocalPlanner">
+    <description>Unmodified system TEB 0.9.1, selected explicitly for this controller comparison.</description>
+  </class>
+</library>

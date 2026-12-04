@@ -1,5 +1,6 @@
 """Train the three controlled baselines on the forest development split."""
 
+from path_meanflow.config import DEFAULT_SEED
 import argparse
 import json
 from pathlib import Path
@@ -24,10 +25,10 @@ from path_meanflow.training.stage1_flow import stage1_endpoint_curvature_auxilia
 from path_meanflow.training.stage2_mgda import _admit_stage2_mask_batch, stage2_step
 from path_meanflow.training.stage2_validation import validate_stage2, validation_is_admissible, validation_key
 
-WORK = Path("runs/baselines_2b")
+WORK = Path("runs/val_baselines")
 DET = "det_spline_reg"
 STAGE1_WEIGHTS = {
-    DET: "det_spline_reg_s1.pth",
+    DET: "det_spline_stage1.pth",
     "cfm_ode": METHODS["cfm_ode_nfe20"][1],
     "spline_ddim_guidance": METHODS["spline_ddim_guidance"][1],
 }
@@ -109,7 +110,7 @@ def train_stage1(family, config, device, output):
     train = ForestDataset(
         config.dataset.root, config.dataset.train_split, extra_obstacles=config.extra_obstacles,
         p_mask=config.p_mask, mask_seed=config.mask_seed, with_stability=False,
-        target_cache=ConstrainedTargetCache(WORK / "target_cache"),
+        target_cache=ConstrainedTargetCache(config.target_cache / config.dataset.train_split),
     )
     validation = ForestDataset(
         config.dataset.root, config.dataset.validation_split, extra_obstacles=config.validation_extra_obstacles,
@@ -194,8 +195,8 @@ def train_stage1(family, config, device, output):
 
 def train_det_stage2(config, device, output):
     destination = CHECKPOINT_DIR / METHODS[DET][1]
-    export_last = CHECKPOINT_DIR / "det_spline_reg_s2_u10000.pth"
-    export_best = CHECKPOINT_DIR / "det_spline_reg_s2_best.pth"
+    export_last = CHECKPOINT_DIR / "det_spline_stage2.pth"
+    export_best = CHECKPOINT_DIR / "det_spline_stage2.pth"
     if destination.exists() and export_last.exists() and export_best.exists():
         return
     started = monotonic()
@@ -272,7 +273,7 @@ def train_det_stage2(config, device, output):
         batch_index = 0
     if update != config.max_updates:
         raise RuntimeError(f"Stage 2 exhausted its epochs at update {update}")
-    # Export u10000 as the fixed-budget trained comparison even if the paired
+    # Export step_10000 as the fixed-budget trained comparison even if the paired
     # regression screen keeps the Stage 1 model as its best admissible weights.
     for source, path in ((best, export_best), (last, export_last), (last, destination)):
         if not path.exists():
@@ -290,7 +291,7 @@ def main():
     CHECKPOINT_DIR.mkdir(parents=True, exist_ok=True)
     torch.set_num_threads(1)
     device = torch.device("cuda")
-    torch.manual_seed(20260821)
+    torch.manual_seed(DEFAULT_SEED)
     if args.method == "det_spline_reg_stage2":
         cfg = load_training_config("configs/train/stage2_forest_mgda.yaml", "stage2", dict(
             output=output, prior_checkpoint=CHECKPOINT_DIR / STAGE1_WEIGHTS[DET],

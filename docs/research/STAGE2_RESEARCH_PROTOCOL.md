@@ -161,7 +161,7 @@ Oracle Safe@K 只用于诊断：
 
 Oracle Safe@K 不是部署性能。候选选择器不进入训练链路、推理链路或主结果
 表。其独立准入试验没有通过，证据见
-[`tests/audits/candidate_selector_admission_20260730/REPORT.md`](../../tests/audits/candidate_selector_admission_20260730/REPORT.md)。
+`candidate_selector_admission/REPORT.md`（历史记录）。
 
 Stage 2 当前的**待验证假设**是：
 

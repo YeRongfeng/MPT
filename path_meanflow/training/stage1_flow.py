@@ -253,7 +253,7 @@ def train_stage1(config, device):
     train = ForestDataset(
         config.dataset.root, config.dataset.train_split, extra_obstacles=config.extra_obstacles,
         p_mask=config.p_mask, mask_seed=config.mask_seed, with_stability=False,
-        target_cache=ConstrainedTargetCache(output / "target_cache"),
+        target_cache=ConstrainedTargetCache(config.target_cache / config.dataset.train_split),
     )
     validation = ForestDataset(
         config.dataset.root, config.dataset.validation_split, extra_obstacles=config.validation_extra_obstacles,

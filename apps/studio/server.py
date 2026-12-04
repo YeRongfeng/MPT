@@ -74,6 +74,8 @@ class StudioHandler(BaseHTTPRequestHandler):
                 result = engine.health()
             elif method == "GET" and url.path == "/api/catalog":
                 result = engine.catalog()
+            elif method == "GET" and url.path == "/api/models":
+                result = engine.models()
             elif method == "GET" and url.path == "/api/scene":
                 query = parse_qs(url.query)
                 split, env = (query.get(key, [None])[0] for key in ("split", "env"))

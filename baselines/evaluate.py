@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional, Sequence
 
 import torch
 
+from path_meanflow.config import DEFAULT_BASELINE_MASK_SEED
 from path_meanflow.config import discover_environments
 from path_meanflow.perception.uav_survey import SURVEY_SEMANTICS
 from baselines.common import (
@@ -85,8 +86,8 @@ def _evaluation_payload(
         }
     return {
         "method": args.method,
-        "scoring_protocol": ("table_iii_physical_and_visible_v1" if args.mask_mode in OBSERVATION_MODES
-                             else "forward_xy_absolute_curvature_endpoint_pose_v2"),
+        "scoring_protocol": ("table_iii_physical_and_visible" if args.mask_mode in OBSERVATION_MODES
+                             else "forward_xy_absolute_curvature_endpoint_pose"),
         "dataFolder": str(args.dataFolder),
         "split": args.split,
         "mask_mode": args.mask_mode,
@@ -471,7 +472,7 @@ def main() -> None:
     parser.add_argument("--num-candidates", type=int, choices=[1, 16], default=1)
     parser.add_argument("--guidance-step", type=float, default=None)
     parser.add_argument("--task-manifest", type=Path)
-    parser.add_argument("--dataFolder", default="data/datasets/forest_20m_pcseg")
+    parser.add_argument("--dataFolder", default="data/datasets/forest_dev")
     parser.add_argument("--split", default="val")
     parser.add_argument("--environments", type=int, default=2)
     parser.add_argument("--paths-per-env", type=int, default=4)
@@ -488,7 +489,7 @@ def main() -> None:
         default="partial",
     )
     parser.add_argument("--p_mask", type=float, default=1.0)
-    parser.add_argument("--mask-seed", type=int, default=20260817)
+    parser.add_argument("--mask-seed", type=int, default=DEFAULT_BASELINE_MASK_SEED)
     parser.add_argument("--output", default=None)
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--checkpoint-every", type=int, default=10)

@@ -9,6 +9,13 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Dict, Tuple
 
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_SEED = 20260821
+DEFAULT_MASK_SEED = DEFAULT_SEED
+DEFAULT_SOURCE_SEED = 20260831
+DEFAULT_BASELINE_MASK_SEED = 20260817
+DEFAULT_TARGET_CACHE = ROOT / "data/cache/target_cache"
+
 
 @dataclass(frozen=True)
 class MapConfig:
@@ -211,7 +218,7 @@ def discover_environments(split_folder, expected_count=None):
 # Dataset20: 100 centered 20m x 20m maps sampled on a 100 x 100 grid.
 # This is the single edit point for future map/dataset scale changes.
 MAP_CONFIG = MapConfig(
-    dataset_root=Path(__file__).resolve().parents[1] / "data/datasets/forest_20m_pcseg",
+    dataset_root=ROOT / "data/datasets/forest_dev",
     expected_environments=100,
     size_meters=20.0,
     grid_size=100,
@@ -250,4 +257,4 @@ CANONICAL_RESOLUTION = CANONICAL_MAP_CONFIG.resolution
 CANONICAL_BOUNDS = CANONICAL_MAP_CONFIG.bounds
 
 # Published dataset filename. Training and Studio read it in place.
-STABILITY_MAP_FILENAME = "stability_map_yaw_v5.npz"
+STABILITY_MAP_FILENAME = "stability_map.npz"

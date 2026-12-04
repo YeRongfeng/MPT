@@ -3,7 +3,7 @@
 人能读的进度和每一步说明在 [`docs/PROGRESS.md`](docs/PROGRESS.md)。
 当前 baseline 的完整分层见 [`docs/BASELINE_MATRIX.md`](docs/BASELINE_MATRIX.md)。
 
-2026-11-24 比较口径修正：当前原版 Neural A* 适配器只解 XY 栅格路线，不接收指定起终航向。其禁行、稳定性等部分指标不能直接用于给完整 SE(2) 车辆规划任务排名；也不能用其航向/曲率失败直接证明车辆规划优势。新增[相同车辆约束的对照协议](docs/FAIR_SE2_COMPARISON_20261124.md)及[已完成的 100 任务适配诊断](evaluation_results/matched_se2_20261124_r2/REPORT.md)。该诊断给两个前端相同的连续路径拟合与物理修正机会，结果必须标为“前端＋共用车辆路径后端”，不冒充原生 Neural A*，不替代后续原生 SE(2) 基线比较。
+Neural A* 的原生输出是 XY 栅格路线。完整 SE(2) 对照使用同题起终位姿与车辆约束，见[对照协议](docs/FAIR_SE2_COMPARISON.md)和[开发集基线评测](../simulation/benchmarks/val_baselines/REPORT.md)。
 
 ## Repository boundary
 
@@ -18,12 +18,9 @@ External planners are evaluated with the same hard checker as Path MeanFlow
 (`trajectory_validity_metrics`): planning-support, stability, curvature, and
 endpoint yaw. Timeout and no-path count as infeasible.
 
-The current Path MeanFlow checkpoints are under
-`data/path_meanflow_uav_canonical_mgda_sgd/`. The older
-`data/stage1_uav_mask_retrained/stage1_best.pth` has a frozen validation result
-but uses the previous physical-frame protocol, so it is not the direct Stage 1
-ablation for the current PMTA checkpoint. Checkpoints under `data/path_meanflow/`
-use the still older ellipse-mask protocol and remain legacy diagnostics.
+Path MeanFlow weights are in `data/releases/`. The five neural-baseline checkpoints are in
+`baselines/checkpoints/`. Run `python -m baselines.validate_neural_baselines` to evaluate
+the neural baselines on the frozen development subset.
 
 ## Status
 
@@ -53,6 +50,6 @@ Elevation grids can be exported with:
 
 ```bash
 python3 -m baselines.export_elevation_pcd \
-  --env-dir data/dataset1/val/env000000 \
+  --env-dir data/datasets/forest_dev/val/env000000 \
   --output baselines/evaluation_results/env000000.pcd
 ```

@@ -17,10 +17,10 @@ from path_meanflow.physics.sampling import build_signed_mask_distance_map
 
 CHECKPOINT_DIR = Path(__file__).parent / "checkpoints"
 METHODS = {
-    "det_spline_reg": ("det_spline_reg", "det_spline_reg_s2.pth", 1),
-    "cfm_ode_nfe1": ("cfm_ode", "cfm_ode_forest_pcseg.pth", 1),
-    "cfm_ode_nfe20": ("cfm_ode", "cfm_ode_forest_pcseg.pth", 20),
-    "spline_ddim_guidance": ("spline_ddim_guidance", "spline_ddim_forest_pcseg.pth", 20),
+    "det_spline_reg": ("det_spline_reg", "det_spline_stage2.pth", 1),
+    "cfm_ode_nfe1": ("cfm_ode", "cfm_ode_forest.pth", 1),
+    "cfm_ode_nfe20": ("cfm_ode", "cfm_ode_forest.pth", 20),
+    "spline_ddim_guidance": ("spline_ddim_guidance", "spline_ddim_forest.pth", 20),
 }
 DDPM_STEPS = 1000
 
@@ -189,7 +189,7 @@ def plan_neural_baseline(task, *, method, source_seed, device=None, checkpoint=N
     result = dict(input="canonical_visible_normals", nfe=nfe, num_candidates=count)
     try:
         if prepare_inputs is None:
-            image, start, goal, world_start, world_goal, _ = _prepare_inputs(
+            image, start, goal, world_start, world_goal = _prepare_inputs(
                 model, metadata, device, task.visible_normals, task.mask, task.start, task.goal,
                 seed, visible_only=True,
             )

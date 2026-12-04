@@ -6,6 +6,8 @@ from pathlib import Path
 
 import yaml
 
+from path_meanflow.config import DEFAULT_TARGET_CACHE
+
 
 @dataclass(frozen=True)
 class DatasetConfig:
@@ -35,6 +37,8 @@ class TrainingConfig:
         values = asdict(self)
         values["dataset"]["root"] = str(self.dataset.root)
         values["output"] = str(self.output)
+        if "target_cache" in values:
+            values["target_cache"] = str(self.target_cache)
         if "prior_checkpoint" in values:
             values["prior_checkpoint"] = str(values["prior_checkpoint"])
         if values.get("resume_checkpoint") is None:
@@ -51,6 +55,7 @@ class Stage1Config(TrainingConfig):
     model: dict | None = None
     objective: dict | None = None
     validation_extra_obstacles: str = "corridor_dynamic"
+    target_cache: Path = DEFAULT_TARGET_CACHE
 
 
 @dataclass(frozen=True)
@@ -104,7 +109,7 @@ def load_training_config(path, stage, overrides=None):
     for name in ("milestone_updates", "optimizer_milestone_updates"):
         if values.get(name) is not None:
             values[name] = tuple(values[name])
-    for name in ("output", "prior_checkpoint", "resume_checkpoint"):
+    for name in ("output", "prior_checkpoint", "resume_checkpoint", "target_cache"):
         if values.get(name) is not None:
             values[name] = Path(values[name])
     kind = {"stage1": Stage1Config, "stage2": Stage2Config}[stage]

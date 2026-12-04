@@ -33,3 +33,18 @@ run, resumes existing outputs on request, and aborts after three consecutive
 infrastructure failures. A run succeeds only when `move_base` succeeds and the
 final position and wrapped yaw errors are both at most 0.35. Runtime artifacts belong under
 `simulation/ros_ws/runtime/` and remain diagnostic rather than paper evidence.
+
+
+## Frozen Gazebo smoke
+
+The upstream TEB profiles are `loose`, `standard`, and `strict`. The Gazebo smoke
+uses the captured robot and controller parameters under
+`simulation/benchmarks/gazebo_smoke/inputs`. Build the preload library when
+setting up that benchmark on a new machine.
+
+```bash
+gcc -shared -fPIC simulation/benchmarks/gazebo_smoke/inputs/teb/no_gazebo_core.c \
+  -o simulation/benchmarks/gazebo_smoke/inputs/teb/no_gazebo_core.so
+```
+
+See the [smoke report](benchmarks/gazebo_smoke/REPORT.md) for the recorded runs.

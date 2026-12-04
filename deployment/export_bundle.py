@@ -66,7 +66,7 @@ def export(checkpoint, output, *, archive=False):
         "default_ros_num_candidates": 16,
         "default_curvature_limit_m_inv": 1.6,
         "terrain_mapping_protocol": "Case A: retain real tree/rock steep normals in elevation+normal layers (do not flatten trees via ground segmentation); overlay extra/dynamic obstacles in obstacle_mask",
-        "physical_validation": "Optional zero-privilege visible-observation gate (visible mask, visible yaw-v5 support margin, 1001-point analytic curvature); hidden/unobserved regions are never assumed safe",
+        "physical_validation": "Optional zero-privilege visible-observation gate (visible mask, visible heading stability margin, 1001-point analytic curvature); hidden/unobserved regions are never assumed safe",
         "code_files": list(SOURCE_FILES),
     }
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -80,7 +80,6 @@ def export(checkpoint, output, *, archive=False):
                         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
         shutil.copy2(ROOT / "deployment/README.md", bundle / "README.md")
         shutil.copy2(ROOT / "deployment/UAV_UGV_MAPPING.md", bundle / "UAV_UGV_MAPPING.md")
-        shutil.copy2(ROOT / "deployment/ugv_verification_20261123.json", bundle / "ugv_verification_20261123.json")
         (bundle / "models").mkdir()
         torch.save(selected, bundle / "models/path_meanflow.pth")
         (bundle / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")

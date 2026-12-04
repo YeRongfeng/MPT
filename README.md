@@ -28,7 +28,7 @@ pip install --no-deps --no-build-isolation -e .
 
 Studio 默认监听 `0.0.0.0:8788`，预热 `forest_stage2_main.pth`。浏览器里可以调整起终点、航线观测和障碍，查看候选轨迹与逐点物理诊断。[打开本机 Studio](http://127.0.0.1:8788/) · [Studio 使用说明](apps/studio/README.md)
 
-训练配置默认使用 CUDA，训练输出放在 `runs/`。Stage 2 默认以发布的一阶段先验初始化，用 `--prior-checkpoint runs/forest_stage1/stage1_best.pth` 可衔接刚完成的 Stage 1。YAML 内的数据路径和权重路径相对于运行目录，`dataset_config` 相对于训练 YAML。发布权重和开发数据路径由 14A 整理。[数据集清单](data/datasets/MANIFEST.json) · [权重清单](data/releases/MANIFEST.json)
+训练配置默认使用 CUDA，训练输出放在 `runs/`。Stage 2 默认以发布的一阶段先验初始化，用 `--prior-checkpoint runs/forest_stage1/stage1_best.pth` 可衔接刚完成的 Stage 1。YAML 内的数据路径和权重路径相对于运行目录，`dataset_config` 相对于训练 YAML。开发集位于 `data/datasets/forest_dev`，示范拟合默认使用 `data/cache/target_cache`。CA20 只读测试集单独封存于 `data/datasets/forest_test_ca20`。[数据集清单](data/datasets/MANIFEST.json) · [权重清单](data/releases/MANIFEST.json)
 
 ## 目录
 
@@ -40,6 +40,6 @@ Studio 默认监听 `0.0.0.0:8788`，预热 `forest_stage2_main.pth`。浏览器
 | `deployment/` | ROS 接口、增量地图、离线预测和实车打包 |
 | `baselines/`、`simulation/` | 对照规划器、仿真和诊断记录 |
 | `tests/` | 黄金推理、训练、数据、物理、部署和 Studio 回归 |
-| `archive/` | 旧入口和历史测试。原版本也可从 `archive/pre-reorg-20261202` 查阅 |
+| `simulation/benchmarks/` | 开发验证、CA20 冻结评测与 Gazebo 诊断报告 |
 
 [架构与数据流](docs/ARCHITECTURE.md) · [命名约定](docs/NAMING_CONVENTIONS.md) · [论文术语和证据边界](docs/research/METHOD_NOMENCLATURE.md)

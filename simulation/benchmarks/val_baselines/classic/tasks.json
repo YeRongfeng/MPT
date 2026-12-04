@@ -1,0 +1,89 @@
+{
+  "split": "val",
+  "dataset": "data/datasets/forest_dev",
+  "mask_seed": 20260821,
+  "sample_seed": 20260821,
+  "p_mask": 1.0,
+  "tasks": [
+    {
+      "environment": "env000009",
+      "path_id": 8
+    },
+    {
+      "environment": "env000013",
+      "path_id": 6
+    },
+    {
+      "environment": "env000014",
+      "path_id": 3
+    },
+    {
+      "environment": "env000022",
+      "path_id": 8
+    },
+    {
+      "environment": "env000023",
+      "path_id": 9
+    },
+    {
+      "environment": "env000033",
+      "path_id": 3
+    },
+    {
+      "environment": "env000034",
+      "path_id": 7
+    },
+    {
+      "environment": "env000035",
+      "path_id": 2
+    },
+    {
+      "environment": "env000038",
+      "path_id": 2
+    },
+    {
+      "environment": "env000042",
+      "path_id": 1
+    },
+    {
+      "environment": "env000044",
+      "path_id": 5
+    },
+    {
+      "environment": "env000053",
+      "path_id": 1
+    },
+    {
+      "environment": "env000054",
+      "path_id": 6
+    },
+    {
+      "environment": "env000057",
+      "path_id": 1
+    },
+    {
+      "environment": "env000062",
+      "path_id": 2
+    },
+    {
+      "environment": "env000071",
+      "path_id": 3
+    },
+    {
+      "environment": "env000084",
+      "path_id": 4
+    },
+    {
+      "environment": "env000091",
+      "path_id": 5
+    },
+    {
+      "environment": "env000092",
+      "path_id": 9
+    },
+    {
+      "environment": "env000098",
+      "path_id": 2
+    }
+  ]
+}

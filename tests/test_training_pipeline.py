@@ -20,15 +20,14 @@ STAGE1 = Path("configs/train/stage1_forest.yaml")
 STAGE2 = Path("configs/train/stage2_forest_mgda.yaml")
 RELEASES = [Path("data/releases") / name for name in (
     "forest_stage2_main.pth", "forest_stage2_balanced.pth", "forest_stage2_strict_curv.pth",
-    "forest_stage1_prior.pth", "baseline_pcseg_v3_u11700.pth",
-    "baseline_clean_s2_u7200.pth", "baseline_hist_s2_50k.pth",
+    "forest_stage1_prior.pth", "forest_stage2_hybrid.pth", "forest_stage2_curvature_margin.pth",
 )]
 
 
 def test_training_yaml():
     first = load_training_config(STAGE1, "stage1", {"max_contexts": 16})
     second = load_training_config(STAGE2, "stage2", {"max_updates": 3})
-    assert first.dataset.root == second.dataset.root == Path("data/datasets/forest_20m_pcseg")
+    assert first.dataset.root == second.dataset.root == Path("data/datasets/forest_dev")
     assert (first.extra_obstacles, first.epochs, first.max_contexts) == ("safe_off_route", 20, 16)
     assert (second.extra_obstacles, second.mgda_normalize, second.curvature_limit, second.max_updates) == (
         "corridor_dynamic", True, 1.6, 3,
@@ -44,8 +43,8 @@ def test_published_checkpoints_load_strict_and_read_only(path):
     model = model_from_checkpoint(metadata, "cpu")
     assert model.state_dict().keys() == metadata["model_state_dict"].keys()
     assert metadata["domain"] == "forest"
-    assert metadata["representation_semantic_version"] == "boundary_constrained_path_44d"
-    assert metadata["canonicalization_semantics"] == "task_aligned_padded_raster"
+    assert metadata["representation_semantic_version"] == "boundary_spline_bridge"
+    assert metadata["canonicalization_semantics"] == "canonical_midpoint_frame"
     if path.name.startswith("forest"):
         assert metadata["observation"] == "uav_survey"
     assert stamp == (path.stat().st_mtime_ns, path.stat().st_size)

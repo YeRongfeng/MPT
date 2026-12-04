@@ -86,7 +86,7 @@
 
 </details>
 
-原始记录：[`direct_privileged_cost_no_anchor_20260729`](../../tests/audits/direct_privileged_cost_no_anchor_20260729/REPORT.md)、[`a0_multipair_controllability`](../../tests/audits/a0_multipair_controllability/REPORT.md)、[`direct_cost_condition_margin_v2_20260805`](../../tests/audits/direct_cost_condition_margin_v2_20260805/REPORT.md)、[`all_direct_v11_external_admission_20260805`](../../tests/audits/all_direct_v11_external_admission_20260805/REPORT.md)。
+原始记录：`direct_privileged_cost_no_anchor`、`a0_multipair_controllability`、`direct_cost_condition_margin`、`all_direct_external_admission`。
 
 ## 3. 路线二：候选 selector 与 D0/D1 重加权
 
@@ -137,11 +137,11 @@ D1-U 是 uniform control，D1-W 是 weighted training：
 
 ### 3.5 为什么 critic 和 curvature filter 也没有救回来
 
-- stability critic V1/V2 在 external admission 的增益只有 `-0.15%` 或 `+0.21%`；V3 new-vs-old 为 `-0.06%`，`new_beats_old` 和 ESS gate 失败。
-- pool-KL v1 相对 baseline `-2.51%`；v3 在已打开 admission 上虽有 `+1.80%`，但 calibration 失败且增益集中在单一 environment。
+- 前两轮 stability critic 在 external admission 的增益只有 `-0.15%` 或 `+0.21%`；第三轮相对原判定 为 `-0.06%`，`new_beats_old` 和 ESS gate 失败。
+- initial pool-KL 相对 baseline `-2.51%`；admission-gated pool-KL 在已打开 admission 上虽有 `+1.80%`，但 calibration 失败且增益集中在单一 environment。
 - curvature soft filter 能提高 finite-pool strict-safe mass，但 hard filtering 会降低 coverage 和 mode retention；它是 support 诊断，不是部署方案。
 
-原始记录：[`candidate_selector_admission_20260730`](../../tests/audits/candidate_selector_admission_20260730/REPORT.md)、[`d0_confirm_kl02_20260730`](../../tests/audits/d0_confirm_kl02_20260730/REPORT.md)、[`d1_uniform_weighted_20260730`](../../tests/audits/d1_uniform_weighted_20260730/REPORT.md)、[`stage2_path_aligned_reweighting_v1_20260803`](../../tests/audits/stage2_path_aligned_reweighting_v1_20260803/REPORT.md)、[`stage2_path_aligned_reweighting_confirm_20260803`](../../tests/audits/stage2_path_aligned_reweighting_confirm_20260803/REPORT.md)、[`stage2_sealed_system_acceptance_20260804`](../../tests/audits/stage2_sealed_system_acceptance_20260804/REPORT.md)。
+原始记录：`candidate_selector_admission`、`d0_confirm_kl02`、`d1_uniform_weighted`、`stage2_path_aligned_reweighting`、`stage2_path_aligned_reweighting_confirm`、`stage2_sealed_system_acceptance`。
 
 ## 4. 路线三：teacher、operator 和 residual student
 
@@ -180,12 +180,12 @@ teacher 的 proximal inequality pass `100%`，并保留了已安全 proposal；�
 
 ### 4.4 teacher 动力学和 coarse-to-fine
 
-- R1 重复更新在 K=`20` 时 nominal strict `8.6%`、robust `5.5%`，但 constraint regression `17.2%`、reversal `25.8%`；严重 reversal 中 `83.4%` 来自 same-field update reversal。
+- 重复更新试验在 K=`20` 时 nominal strict `8.6%`、robust `5.5%`，但 constraint regression `17.2%`、reversal `25.8%`；严重 reversal 中 `83.4%` 来自 same-field update reversal。
 - R0-P 只有局部 teacher gate 通过，R0-G regression `7.8%` 失败；没有 student 或正式环境准入证据。
-- coarse-to-fine 的筛选目标 Safe@1 `5.6% -> 48.4%`，invalid-to-valid `45.3%`，但 R2-A 未执行且 PMF 未接入，最终 gate `False`。
+- coarse-to-fine 的筛选目标 Safe@1 `5.6% -> 48.4%`，invalid-to-valid `45.3%`，但 后续配对验证未执行且 PMF 未接入，最终 gate `False`。
 - boundary residual 在 development 条件上 Safe@1 `+4.30 pp`，CI `[+0.78,+8.60] pp`，但仍未达到预注册 Safe@1 门槛；其他版本 CI 下界为 0。
 
-原始记录：[`stage2_operator_audit_physical_w02_20260729`](../../tests/audits/stage2_operator_audit_physical_w02_20260729/REPORT.md)、[`structured_constraint_correction_20260731`](../../tests/audits/structured_constraint_correction_20260731/REPORT.md)、[`joint_operator_amortization_20260731`](../../tests/audits/joint_operator_amortization_20260731/REPORT.md)、[`ppcd_corrected_main_20260730`](../../tests/audits/ppcd_corrected_main_20260730/REPORT.md)、[`ppcd_corrected_k3_student_20260730`](../../tests/audits/ppcd_corrected_k3_student_20260730/REPORT.md)。
+原始记录：`stage2_operator_audit_physical_w02`、`structured_constraint_correction`、`joint_operator_amortization`、`ppcd_corrected_main`、`ppcd_corrected_k3_student`。
 
 ## 5. 路线四：扩大目标分布、latent transport、XMeanFlow 和 NFT
 
@@ -210,7 +210,7 @@ teacher 的 proximal inequality pass `100%`，并保留了已安全 proposal；�
 
 这些路线支持一个较窄的结论：**当前候选池和 privileged target 还有可挖掘空间。** 但它们没有证明 deployment-visible 输入能够识别 latent safe direction，也没有证明 student 能以足够小的误差复制 teacher。不能用 teacher upper bound、target coverage 或 reference transport 成功来替代 Safe@1 admission。
 
-原始记录：[`stage2_latent_repair_observability_v1_20260803`](../../tests/audits/stage2_latent_repair_observability_v1_20260803/REPORT.md)、[`stage2_broad_latent_targets_v1_20260803`](../../tests/audits/stage2_broad_latent_targets_v1_20260803/REPORT.md)、[`stage2_broad_latent_target_student_v2_gated_20260803`](../../tests/audits/stage2_broad_latent_target_student_v2_gated_20260803/REPORT.md)、[`stage2_teacher_distribution_lastblock_v6_20260803`](../../tests/audits/stage2_teacher_distribution_lastblock_v6_20260803/REPORT.md)、[`privileged_xmeanflow_broad_pmf_b1_20260804`](../../tests/audits/privileged_xmeanflow_broad_pmf_b1_20260804/report.md)、[`privileged_path_meanflownft_accumulated_20260803`](../../tests/audits/privileged_path_meanflownft_accumulated_20260803/report.md)、[`reference_guided_transport_20260805`](../../tests/audits/reference_guided_transport_20260805/REPORT.md)。
+原始记录：`stage2_latent_repair_observability`、`stage2_broad_latent_targets`、`stage2_broad_latent_target_student_gated`、`stage2_teacher_distribution_lastblock`、`privileged_xmeanflow_broad_pmf_b1`、`privileged_path_meanflownft_accumulated`、`reference_guided_transport`。
 
 ## 6. 路线五：mask-conditioned M0/M1
 
@@ -229,7 +229,7 @@ M0 按协议只做 audit，不训练网络；M1 只有在 M0 全部通过后才�
 
 **结论：**M0 `FAIL`，原因是 B+C 跨 split 不一致，不是 mask 已被证明不可行。M1 `BLOCKED`，student updates 为 `0`；不能把未运行的 M1 写成失败实验，也不能写成成功实验。
 
-原始记录：[`m0_mask_conditioned_targets`](../../tests/audits/m0_mask_conditioned_targets/REPORT.md)、[`m1_mask_conditioned_stage2`](../../tests/audits/m1_mask_conditioned_stage2/REPORT.md)。
+原始记录：`m0_mask_conditioned_targets`、`m1_mask_conditioned_stage2`。
 
 ## 7. 支持上限、证据边界和无效记录
 
@@ -290,69 +290,69 @@ M0 按协议只做 audit，不训练网络；M1 只有在 M0 全部通过后才�
 
 ### 直接 cost 与保护变体
 
-- [`direct_privileged_cost_no_anchor_20260729`](../../tests/audits/direct_privileged_cost_no_anchor_20260729/REPORT.md)
-- [`draft_direct_cost_paired_20260802`](../../tests/audits/draft_direct_cost_paired_20260802/report.md)
-- [`a0_balanced_direct_cost`](../../tests/audits/a0_balanced_direct_cost/REPORT.md)
-- [`a0_multipair_controllability`](../../tests/audits/a0_multipair_controllability/REPORT.md)
-- [`direct_cost_condition_margin_v2_20260805`](../../tests/audits/direct_cost_condition_margin_v2_20260805/REPORT.md)
-- [`all_direct_v11_external_admission_20260805`](../../tests/audits/all_direct_v11_external_admission_20260805/REPORT.md)
-- [`all_direct_condition_coverage_v1_20260805`](../../tests/audits/all_direct_condition_coverage_v1_20260805/REPORT.md)
-- [`all_direct_conditioning_normmean_worstcore_v11_checkpointed_20260805`](../../tests/audits/all_direct_conditioning_normmean_worstcore_v11_checkpointed_20260805/REPORT.md)
-- [`all_direct_safe_core_backtracking_v7_20260805`](../../tests/audits/all_direct_safe_core_backtracking_v7_20260805/REPORT.md)
-- [`all_direct_safe_replay_projection_v2_20260805`](../../tests/audits/all_direct_safe_replay_projection_v2_20260805/REPORT.md)
-- [`unsafe_only_direct_cost_v2_20260805`](../../tests/audits/unsafe_only_direct_cost_v2_20260805/REPORT.md)
+- `direct_privileged_cost_no_anchor`
+- `draft_direct_cost_paired`
+- `a0_balanced_direct_cost`
+- `a0_multipair_controllability`
+- `direct_cost_condition_margin`
+- `all_direct_external_admission`
+- `all_direct_condition_coverage`
+- `all_direct_conditioning_normmean_worstcore_checkpointed`
+- `all_direct_safe_core_backtracking`
+- `all_direct_safe_replay_projection`
+- `unsafe_only_direct_cost`
 
 ### selector、D0/D1、critic 与系统 gate
 
-- [`candidate_selector_admission_20260730`](../../tests/audits/candidate_selector_admission_20260730/REPORT.md)
-- [`stage2_candidate_selection_v12_20260802/DECISION`](../../tests/audits/stage2_candidate_selection_v12_20260802/DECISION.md)
-- [`d0_nonparametric_reweighting_20260730`](../../tests/audits/d0_nonparametric_reweighting_20260730/REPORT.md)
-- [`d0_confirm_kl02_20260730`](../../tests/audits/d0_confirm_kl02_20260730/REPORT.md)
-- [`d1_uniform_weighted_20260730`](../../tests/audits/d1_uniform_weighted_20260730/REPORT.md)
-- [`conservative_rwpmf_d1_m0_20260803`](../../tests/audits/conservative_rwpmf_d1_m0_20260803/report.md)
-- [`conservative_rwpmf_target_v1_20260803`](../../tests/audits/conservative_rwpmf_target_v1_20260803/report.md)
-- [`stage2_pareto_adapter_v2_20260802`](../../tests/audits/stage2_pareto_adapter_v2_20260802/REPORT.md)
-- [`stage2_path_aligned_reweighting_v1_20260803`](../../tests/audits/stage2_path_aligned_reweighting_v1_20260803/REPORT.md)
-- [`stage2_path_aligned_reweighting_confirm_20260803`](../../tests/audits/stage2_path_aligned_reweighting_confirm_20260803/REPORT.md)
-- [`stage2_sealed_system_acceptance_20260804`](../../tests/audits/stage2_sealed_system_acceptance_20260804/REPORT.md)
-- [`stage2_stability_critic_external_v3_20260803`](../../tests/audits/stage2_stability_critic_external_v3_20260803/REPORT.md)
-- [`stage2_stability_critic_pool_kl_v3_20260803`](../../tests/audits/stage2_stability_critic_pool_kl_v3_20260803/REPORT.md)
+- `candidate_selector_admission`
+- `stage2_candidate_selection/DECISION`
+- `d0_nonparametric_reweighting`
+- `d0_confirm_kl02`
+- `d1_uniform_weighted`
+- `conservative_rwpmf_d1_m0`
+- `conservative_rwpmf_target`
+- `stage2_pareto_adapter`
+- `stage2_path_aligned_reweighting`
+- `stage2_path_aligned_reweighting_confirm`
+- `stage2_sealed_system_acceptance`
+- `stage2_stability_critic_external`
+- `stage2_stability_critic_pool_kl`
 
 ### teacher、修正、latent 与 student
 
-- [`stage2_operator_audit_physical_w02_20260729`](../../tests/audits/stage2_operator_audit_physical_w02_20260729/REPORT.md)
-- [`structured_constraint_correction_20260731`](../../tests/audits/structured_constraint_correction_20260731/REPORT.md)
-- [`joint_operator_amortization_20260731`](../../tests/audits/joint_operator_amortization_20260731/REPORT.md)
-- [`direct_coarse_to_fine_20260731`](../../tests/audits/direct_coarse_to_fine_20260731/REPORT.md)
-- [`ppcd_corrected_main_20260730`](../../tests/audits/ppcd_corrected_main_20260730/REPORT.md)
-- [`ppcd_corrected_k3_student_20260730`](../../tests/audits/ppcd_corrected_k3_student_20260730/REPORT.md)
-- [`stage2_broad_latent_targets_v1_20260803`](../../tests/audits/stage2_broad_latent_targets_v1_20260803/REPORT.md)
-- [`stage2_broad_latent_target_student_v2_gated_20260803`](../../tests/audits/stage2_broad_latent_target_student_v2_gated_20260803/REPORT.md)
-- [`stage2_latent_repair_observability_v1_20260803`](../../tests/audits/stage2_latent_repair_observability_v1_20260803/REPORT.md)
-- [`stage2_latent_transport_v1_20260803`](../../tests/audits/stage2_latent_transport_v1_20260803/REPORT.md)
-- [`stage2_source_coupled_repair_v1_20260803`](../../tests/audits/stage2_source_coupled_repair_v1_20260803/REPORT.md)
-- [`stage2_multistart_target_sets_v1_20260803`](../../tests/audits/stage2_multistart_target_sets_v1_20260803/REPORT.md)
+- `stage2_operator_audit_physical_w02`
+- `structured_constraint_correction`
+- `joint_operator_amortization`
+- `direct_coarse_to_fine`
+- `ppcd_corrected_main`
+- `ppcd_corrected_k3_student`
+- `stage2_broad_latent_targets`
+- `stage2_broad_latent_target_student_gated`
+- `stage2_latent_repair_observability`
+- `stage2_latent_transport`
+- `stage2_source_coupled_repair`
+- `stage2_multistart_target_sets`
 
 ### mask、support 与其他分布机制
 
-- [`m0_mask_conditioned_targets`](../../tests/audits/m0_mask_conditioned_targets/REPORT.md)
-- [`m1_mask_conditioned_stage2`](../../tests/audits/m1_mask_conditioned_stage2/REPORT.md)
-- [`stage1_proposal_repairability_20260731`](../../tests/audits/stage1_proposal_repairability_20260731/REPORT.md)
-- [`stage1_large_capsizing_support_v1_20260803`](../../tests/audits/stage1_large_capsizing_support_v1_20260803/REPORT.md)
-- [`stage2_teacher_distribution_lastblock_v6_20260803`](../../tests/audits/stage2_teacher_distribution_lastblock_v6_20260803/REPORT.md)
-- [`stage2_curvature_soft_filter_v2_20260803`](../../tests/audits/stage2_curvature_soft_filter_v2_20260803/REPORT.md)
-- [`stage2_continuous_alpha_audit_20260803`](../../tests/audits/stage2_continuous_alpha_audit_20260803/REPORT.md)
-- [`stage2_t2_critic_hard_selection_20260804`](../../tests/audits/stage2_t2_critic_hard_selection_20260804/REPORT.md)
-- [`privileged_xmeanflow_broad_pmf_b1_20260804`](../../tests/audits/privileged_xmeanflow_broad_pmf_b1_20260804/report.md)
-- [`privileged_path_meanflownft_accumulated_20260803`](../../tests/audits/privileged_path_meanflownft_accumulated_20260803/report.md)
-- [`reference_relative_online_meanflownft_m0_128_20260803`](../../tests/audits/reference_relative_online_meanflownft_m0_128_20260803/report.md)
-- [`reference_guided_transport_20260805`](../../tests/audits/reference_guided_transport_20260805/REPORT.md)
-- [`reference_guided_pmf_error_calibration_20260805`](../../tests/audits/reference_guided_pmf_error_calibration_20260805/REPORT.md)
-- [`low_cost_source_pairing_short_v2_20260804`](../../tests/audits/low_cost_source_pairing_short_v2_20260804/REPORT.md)
+- `m0_mask_conditioned_targets`
+- `m1_mask_conditioned_stage2`
+- `stage1_proposal_repairability`
+- `stage1_large_capsizing_support`
+- `stage2_teacher_distribution_lastblock`
+- `stage2_curvature_soft_filter`
+- `stage2_continuous_alpha_audit`
+- `stage2_t2_critic_hard_selection`
+- `privileged_xmeanflow_broad_pmf_b1`
+- `privileged_path_meanflownft_accumulated`
+- `reference_relative_online_meanflownft_m0_128`
+- `reference_guided_transport`
+- `reference_guided_pmf_error_calibration`
+- `low_cost_source_pairing_short`
 
 ### 当前协议
 
 - [`STAGE2_RESEARCH_PROTOCOL.md`](STAGE2_RESEARCH_PROTOCOL.md)
 - [`STAGE2_PATH_ALIGNED_REWEIGHTING.md`](STAGE2_PATH_ALIGNED_REWEIGHTING.md)
-- [`STAGE2_POSTERIOR_TRANSPORT_SURVEY_20260802.md`](STAGE2_POSTERIOR_TRANSPORT_SURVEY_20260802.md)
+- [`STAGE2_POSTERIOR_TRANSPORT_SURVEY.md`](STAGE2_POSTERIOR_TRANSPORT_SURVEY.md)
 - Git HEAD 中的旧 coupling 结论（当前工作树已标记删除）：`diagnostics/stage2_coupling_conclusion.md`、`diagnostics/stage2_failure_decomposition_report.md`

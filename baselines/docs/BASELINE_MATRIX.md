@@ -1,6 +1,6 @@
 # Baseline comparison matrix
 
-2026-11-24 口径修正：下文保留历史实现清单。原版 Neural A* 是 XY 路线搜索，不能把其部分约束通过率直接用于完整 SE(2) 任务排名。已完成的[共用车辆后端对照](../evaluation_results/matched_se2_20261124_r2/REPORT.md)及[执行协议](FAIR_SE2_COMPARISON_20261124.md)给两个前端相同的实际起终切向、曲率、地形约束与修正预算；必须明确标为适配流程，不能当作原生 Neural A* 或原生 PMF 的结果。
+2026-11-24 口径修正：下文保留历史实现清单。原版 Neural A* 是 XY 路线搜索，不能把其部分约束通过率直接用于完整 SE(2) 任务排名。已完成的共用车辆后端对照（历史记录）及[执行协议](FAIR_SE2_COMPARISON.md)给两个前端相同的实际起终切向、曲率、地形约束与修正预算；必须明确标为适配流程，不能当作原生 Neural A* 或原生 PMF 的结果。
 
 This is the working inventory before reproducing the next baselines. All
 implementations and artifacts belong under `baselines/`; external workspaces

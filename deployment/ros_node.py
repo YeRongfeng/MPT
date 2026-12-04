@@ -14,6 +14,7 @@ import torch
 
 from path_meanflow.inference.planner import PathMeanFlowPlanner
 from deployment.maps import terrain_from_grid_map
+from path_meanflow.config import DEFAULT_SOURCE_SEED
 from path_meanflow.config import SAFETY_COST_CONFIG
 
 
@@ -32,7 +33,7 @@ class PathMeanFlowNode:
     def __init__(self):
         torch.set_num_threads(int(rospy.get_param("~threads", 1)))
         self.planner = PathMeanFlowPlanner(rospy.get_param("~checkpoint"), rospy.get_param("~device", "cpu"))
-        self.seed = int(rospy.get_param("~seed", 20260831))
+        self.seed = int(rospy.get_param("~seed", DEFAULT_SOURCE_SEED))
         self.num_candidates = int(rospy.get_param("~num_candidates", 16))
         self.curvature_limit = float(rospy.get_param("~curvature_limit", SAFETY_COST_CONFIG.curvature_limit))
         self.terrain = None

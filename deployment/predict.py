@@ -10,6 +10,7 @@ import torch
 
 from path_meanflow.inference.planner import PathMeanFlowPlanner
 from deployment.maps import TerrainMap
+from path_meanflow.config import DEFAULT_SOURCE_SEED
 from path_meanflow.config import SAFETY_COST_CONFIG
 
 
@@ -25,7 +26,7 @@ def main():
     parser.add_argument("--curvature-limit", type=float, default=SAFETY_COST_CONFIG.curvature_limit,
                         help="Visible gate peak curvature limit in inverse metres (default: 1.6)")
     parser.add_argument("--threads", type=int, default=1)
-    parser.add_argument("--seed", type=int, default=20260831)
+    parser.add_argument("--seed", type=int, default=DEFAULT_SOURCE_SEED)
     parser.add_argument("--output", required=True)
     args = parser.parse_args()
     torch.set_num_threads(args.threads)

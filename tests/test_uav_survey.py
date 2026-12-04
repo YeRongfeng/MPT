@@ -241,7 +241,7 @@ def test_endpoint_dataset_does_not_open_expert_pickles(monkeypatch):
 
     monkeypatch.setattr(Path, "open", endpoint_only)
     for split in ("train", "val"):
-        data = ForestDataset("data/datasets/forest_20m_pcseg", split, environments=["env000000"],
+        data = ForestDataset("data/datasets/forest_dev", split, environments=["env000000"],
                              extra_obstacles="corridor_dynamic", p_mask=1., mask_seed=20260821)
         item = data.get_item(0, return_mask_metadata=True)
         assert "path_coordinates" not in item and "cost_map" in item

@@ -12,7 +12,7 @@ from torch.utils.data import Dataset, Subset
 
 from path_meanflow.config import (
     CANONICAL_MAP_CONFIG as GRID, MAP_CONFIG as WORLD, SAFETY_COST_CONFIG as SAFETY,
-    STABILITY_MAP_FILENAME, discover_environments,
+    DEFAULT_MASK_SEED, STABILITY_MAP_FILENAME, discover_environments,
 )
 from path_meanflow.geometry.boundary_path import BoundaryConstrainedPathRepresentation
 from path_meanflow.geometry.canonical import canonicalize_map, canonicalize_trajectory
@@ -45,7 +45,8 @@ class ForestScene:
 class ForestDataset(Dataset):
     """Read training demonstrations or endpoint manifests from train/val only."""
 
-    def __init__(self, root, split, *, extra_obstacles, p_mask, mask_seed,
+    def __init__(self, root=WORLD.dataset_root, split="train", *, extra_obstacles, p_mask,
+                 mask_seed=DEFAULT_MASK_SEED,
                  target_cache=None, environments=None, with_stability=True, counterfactual_pairing=False,
                  counterfactual_pairs_per_batch=None):
         if split not in ("train", "val"):

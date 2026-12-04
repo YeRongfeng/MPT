@@ -10,22 +10,23 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG = ROOT / "configs/eval/gazebo_benchmark.yaml"
-HISTORICAL = ROOT / "simulation/ros_ws/runtime/clean_s2_gazebo_20261201"
-CAP_REFERENCE = ROOT / "simulation/ros_ws/runtime/forest_hab_15_9_9p1_cap20_20261102"
+INPUTS = ROOT / "simulation/benchmarks/gazebo_smoke/inputs"
+TEB_REFERENCE = INPUTS / "teb"
+CAP_REFERENCE = INPUTS / "cap"
 
 
 def load_config(path=CONFIG):
     with open(path) as stream:
         config = yaml.safe_load(stream)
     strict = config["strict_teb"]
-    names = {"legacy_loose", "strict_v1", "strict_v2"}
-    if set(strict["profiles"]) != names or strict["locked_profile"] not in (None, "strict_v1", "strict_v2"):
+    names = {"loose", "standard", "strict"}
+    if set(strict["profiles"]) != names or strict["locked_profile"] not in (None, "standard", "strict"):
         raise ValueError("Invalid strict TEB profile selection")
     if (strict["library"] != "/opt/ros/noetic/lib/libteb_local_planner.so"
             or config["cap_local"]["library"] != "/home/sdu/yrf/devel/lib/libteb_local_planner.so"
             or strict["subscribes_subgrid"] or not config["cap_local"]["subscribes_subgrid"]):
         raise ValueError("The controller roles must use their separately verified libraries and topics")
-    expected = {"legacy_loose": (-1., 3.2), "strict_v1": (.5, 15.), "strict_v2": (.5, 40.)}
+    expected = {"loose": (-1., 3.2), "standard": (.5, 15.), "strict": (.5, 40.)}
     for name, profile in strict["profiles"].items():
         if (profile["global_plan_viapoint_sep"], profile["weight_viapoint"]) != expected[name]:
             raise ValueError(f"Unexpected via-point settings for {name}")
@@ -42,7 +43,7 @@ def controller_parameters(config, name):
         if name is None:
             raise ValueError("Strict TEB must be calibrated before using the locked role")
     cap = name == "cap_local"
-    source = CAP_REFERENCE if cap else HISTORICAL
+    source = CAP_REFERENCE if cap else TEB_REFERENCE
     params = json.loads((source / "frozen_move_base_parameters.json").read_text())
     teb = params["TebLocalPlannerROS"]
     # The same measured occupancy and collision footprint are supplied to both roles.
@@ -65,7 +66,7 @@ def controller_parameters(config, name):
         teb.update(profile)
         if use_costmap_footprint:
             teb["footprint_model"] = {"type": "polygon", "vertices": outline}
-        if name != "legacy_loose":
+        if name != "loose":
             teb.update(enable_homotopy_class_planning=False, via_points_ordered=True,
                        oscillation_recovery=False, shrink_horizon_backup=False)
     for key in ("global_costmap", "local_costmap"):

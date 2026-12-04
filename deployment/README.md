@@ -4,54 +4,9 @@
 
 小车增量地图接收代码及与无人机负责人的消息约定见 [UAV_UGV_MAPPING.md](UAV_UGV_MAPPING.md)。本目录的实现范围为小车侧。
 
-## 12 月 1 日联调 · Clean Stage 2，u=7200
+## 接入与检查
 
-交付文件为 `path_meanflow_clean_s2_u7200_20261201.tar.gz`。内含权重、推理源码、ROS 包、部分观测森林样例和 `bundle_verification.json`。目标机需要安装下文的 Python 依赖，ROS 接入另需 Noetic 和 catkin。以下命令在归档所在目录开始，使用本机已验证的解释器；换机时将 `MPT_PYTHON` 改成目标环境的 Python。
-
-```bash
-tar -xzf path_meanflow_clean_s2_u7200_20261201.tar.gz
-cd path_meanflow_clean_s2_u7200_20261201
-export MPT_RUNTIME="$PWD"
-export MPT_PYTHON=/home/sdu/miniconda3/envs/vim/bin/python
-export LD_LIBRARY_PATH="$(dirname "$(dirname "$MPT_PYTHON")")/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-"$MPT_PYTHON" -m deployment.predict \
-  --checkpoint models/path_meanflow.pth --map examples/forest_validation.npz \
-  --start 31.27239612958615 -18.06795431869008 2.60413574098917 \
-  --goal 17.731575991932228 -6.689165628435619 -0.4092308780514382 \
-  --seed 20260843 --device cuda --num-candidates 16 --curvature-limit 1.6 \
-  --output /tmp/mpt_forest_gate.json
-```
-
-这条命令在 RTX 2060 和参考 CPU 上都选中第 0 条，16 条中有 14 条通过。CPU 离线复查可将 `--device cuda` 换为 `--device cpu`。样例由冻结验证地形、原任务起终点、模拟航测覆盖和两处附加障碍组成。实际作业时换成同一世界坐标系中的实测地图和位姿。
-
-完成下文 ROS 首次构建后，启动地图接收和推理服务。另一个已加载 ROS 环境的终端可用 `rostopic echo /path_meanflow/status` 查看每次请求的结果。
-
-```bash
-source /opt/ros/noetic/setup.bash
-source ~/mpt_ws/devel/setup.bash
-roslaunch mpt_path_planner ugv.launch \
-  runtime_root:="$MPT_RUNTIME" checkpoint:="$MPT_RUNTIME/models/path_meanflow.pth" \
-  python:="$MPT_PYTHON" device:=cuda num_candidates:=16 curvature_limit:=1.6
-```
-
-### 路径与门控结果
-
-- 独立 CLI 和 Python API 默认 K=1。每次返回一条 200 点路径与曲率，沿用原设备随机源；JSON 保留 `physical_validation=not_performed`。
-- ROS 默认 K=16。K>1 在 CPU 上按种子生成 K 份标准正态噪声，共享一次地形编码，并行执行 1-NFE。用 200 个路径点检查可见车辆中心掩膜和 yaw-v5 支撑裕量，用 1001 个解析采样点检查峰值曲率。JSON 的 `physical_validation=visible_observation_gate_only`，`visible_gate` 给出所选编号（从 0 开始）、通过数量、峰值曲率（m⁻¹）、最小可见支撑裕量（m）及掩膜违规点数。
-- `gate_passed=false` 表示所有候选均未通过。CLI、Python 和 ROS 仍返回门控排序选出的回退路径；ROS 状态会显示 `passed=False`。现有 GetPlan 插件会转发这条路径，门控状态不会触发停车。未观测区域和采样点之间的障碍仍需实车感知与控制处理。
-- 两种模式共用法向量符号转换、任务坐标、姿态归一化和遮罩噪声生成。旋转地图时，K>1 将禁行源格的插值权重置零，再归一化可见邻格的权重。K=1 保留原先的双线性插值，遮罩交界处的输入可能与 K>1 有差异。
-- 训练侧原生回退 3/97（3.09%）。历史冻结验证的严格联合通过数为 Bare 345/942（36.6%）、Gate 所选路径 609/942（约 64.6%，沿用交付口径）。Gate 自身放行 619/942。三项有各自的分母与判定方法。此次解包验收只复查一张部分观测图。
-
-### 常驻模型的实测延迟
-
-单位为 ms，表中为中位数。计时从已裁剪的 NumPy 法向量和掩膜进入 `planner.plan` 开始，到拿到 CPU 路径、曲率及 K>1 诊断为止。地图裁剪、磁盘加载、ROS 通信另计。CUDA 每档同步预热 20 次、计时 100 次；CPU 每档预热 5 次、计时 20 次。逐次记录及 P95 见包内 `bundle_verification.json`。
-
-| K | RTX 2060 CUDA | i7-1165G7，1 线程 | i7-1165G7，4 线程 |
-|---:|---:|---:|---:|
-| 1 | 10.87 | 63.73 | 33.73 |
-| 4 | 12.11 | 91.73 | 43.18 |
-| 8 | 12.78 | 126.40 | 52.97 |
-| 16 | 14.62 | 188.93 | 74.42 |
+在仓库根目录导出发布权重和推理源码。离线 CLI 与 Python API 默认 K=1。ROS 默认 K=16。多候选使用可见车辆中心掩膜、航向稳定裕量和解析曲率排序。门控未通过时，`gate_passed=false`，返回排序选出的路径供上层判断。ROS 插件仍会转发返回路径。
 
 ROS launch 默认使用 1 个 PyTorch CPU 线程。独立 CLI 可用 `--threads 4`。
 
@@ -85,7 +40,7 @@ GridMap 必须有 `elevation`、`normal_x`、`normal_y`、`normal_z`、`obstacle
 ```bash
 python -m path_meanflow export-bundle \
   --checkpoint data/releases/forest_stage2_main.pth \
-  --output deployment/bundles/local_u7200_export --archive
+  --output deployment/bundles/forest --archive
 ```
 
 导出目录包含推理依赖源码、`models/path_meanflow.pth`、ROS 包和 manifest。权重只保留模型及输入参数，优化器状态和数据集不参与打包。解压后，以下命令均从导出目录执行。在完整 MPT 仓库中，则从仓库根目录执行。
@@ -113,7 +68,7 @@ python -m deployment.predict \
   --checkpoint models/path_meanflow.pth \
   --map /absolute/path/to/terrain.npz \
   --start 1.0 2.0 0.0 --goal 7.0 4.0 0.5 \
-  --device cpu --output /tmp/path_meanflow_path.json
+  --device cpu --output /home/sdu/tmp/path_meanflow_path.json
 ```
 
 路径输出坐标与输入地图同 frame。输出 JSON 记录裁剪中心、地图准备耗时、生成耗时和随机种子。`physical_validation=not_performed` 表示输出是模型预测，尚未通过完整物理验收。
@@ -163,5 +118,3 @@ roslaunch mpt_path_planner inference.launch \
 ## 本机验证记录
 
 2026-11-22 已完成 CPU 权重加载和生成，与原评估入口在相同输入及随机源下的路径、曲率逐项一致。地图接口测试覆盖非零世界坐标、未知区域、实体障碍、地图外区域和起终位姿。ROS 包在 Noetic 下编译通过，并在隔离 ROS master 上通过了实际 GridMap→GetPlan→Path 消息测试，包含非零地图中心、滚动缓冲区、错误 frame 拒绝和后续请求恢复。这些记录验证代码接入，不证明车辆执行安全性或导航成功率。
-
-2026-11-23 新增小车增量接收节点。16 项单元测试及 Noetic 构建通过；隔离 ROS 测试通过两个地图块合并为 40 m 地图、循环缓冲区解码、障碍/未知更新、迟到更新保护、200 点模型路径请求，以及清空地图后拒绝规划、重发全图后恢复规划。记录见 `deployment/ugv_verification_20261123.json`（导出包中位于根目录）。这次测试使用合成地形、CPU 和独立 ROS master，未启动 move_base 或车辆驱动。

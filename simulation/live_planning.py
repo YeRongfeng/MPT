@@ -13,6 +13,7 @@ import numpy as np
 from baselines.common import PlanningTask, occupancy_from_mask
 from path_meanflow.perception.raster_inputs import erode_mask_for_vehicle
 from path_meanflow.physics.stability_map import compute_world_map_yaw_bins, generate_sdf_from_yaw_stability
+from path_meanflow.config import DEFAULT_SOURCE_SEED
 from path_meanflow.config import MAP_CONFIG, MAP_RESOLUTION, SAFETY_COST_CONFIG
 
 
@@ -113,7 +114,7 @@ def load_live_crop(
 
 
 def live_stability_field(layers):
-    """Yaw-v5 labels and signed distances from the measured ground, in world axes."""
+    """Heading stability labels and signed distances from the measured ground, in world axes."""
     nx, ny, nz = np.moveaxis(layers["terrain_normals"], -1, 0)
     labels = compute_world_map_yaw_bins(nx, ny, nz, yaw_bins=MAP_CONFIG.yaw_bins)
     distances = generate_sdf_from_yaw_stability(
@@ -174,7 +175,7 @@ def plan_live_task(
     task: PlanningTask,
     *,
     checkpoint: Path = DEFAULT_STAGE2_CHECKPOINT,
-    source_seed: int = 20260831,
+    source_seed: int = DEFAULT_SOURCE_SEED,
     device: str | None = None,
 ) -> Dict[str, Any]:
     started = time.perf_counter()
@@ -246,7 +247,7 @@ def main():
     parser.add_argument("--goal", type=float, nargs=3, required=True)
     parser.add_argument("--crop-center", type=float, nargs=2, default=(0.0, 0.0))
     parser.add_argument("--task-id", type=int, default=0)
-    parser.add_argument("--source-seed", type=int, default=20260831)
+    parser.add_argument("--source-seed", type=int, default=DEFAULT_SOURCE_SEED)
     parser.add_argument("--checkpoint", default=str(DEFAULT_STAGE2_CHECKPOINT))
     parser.add_argument("--device", default=None)
     parser.add_argument("--output", required=True)

@@ -67,21 +67,22 @@ class HeadingContractTest(unittest.TestCase):
             self.assertTrue(np.array_equal(a,np.roll(f(rotated),-90)))
             self.assertTrue(np.array_equal(a,np.roll(a,360)))
 
-    def test_new_cache_generation_does_not_overwrite_legacy_cache(self):
+    def test_generation_preserves_unrelated_files(self):
         import pickle
         from apps.data_tools.generate_stability_maps import parse_args,process_one_env
         from path_meanflow.physics.stability_map import STABILITY_MAP_SEMANTIC_VERSION
         from unittest.mock import patch
-        self.assertEqual(STABILITY_MAP_FILENAME,'stability_map_yaw_v5.npz')
+        self.assertEqual(STABILITY_MAP_FILENAME,'stability_map.npz')
         with patch('sys.argv',['generate_stability_maps.py']):
             self.assertEqual(parse_args().output_name,STABILITY_MAP_FILENAME)
         with tempfile.TemporaryDirectory() as directory:
             env=Path(directory);tensor=np.zeros((100,100,4),np.float32);tensor[...,3]=1
             (env/'map.p').write_bytes(pickle.dumps(dict(tensor=tensor,bounds=(-10,10,-10,10),resolution=.2)))
-            legacy=env/'stability_map.npz';legacy.write_bytes(b'preserved historical cache')
+            other = env / 'surface.npz'
+            other.write_bytes(b'preserved surface')
             status,dest=process_one_env(env,STABILITY_MAP_FILENAME,36,1.4)
-            self.assertEqual(status,'ok');self.assertNotEqual(dest,legacy)
-            self.assertEqual(legacy.read_bytes(),b'preserved historical cache')
+            self.assertEqual(status,'ok');self.assertEqual(dest, env / STABILITY_MAP_FILENAME)
+            self.assertEqual(other.read_bytes(), b'preserved surface')
             with np.load(dest) as z:self.assertEqual(str(z['semantic_version'].item()),STABILITY_MAP_SEMANTIC_VERSION)
 
     def test_offline_loader_uses_only_the_declared_heading_cache(self):
@@ -91,10 +92,10 @@ class HeadingContractTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             env=Path(directory);tensor=np.zeros((100,100,4),np.float32);tensor[...,3]=1
             (env/'map.p').write_bytes(pickle.dumps(dict(tensor=tensor)))
-            np.savez(env/'stability_map.npz',cost_map=np.zeros((100,100,36)))
+            np.savez(env / 'surface.npz', cost_map=np.zeros((100,100,36)))
             self.assertIsNone(load_environment(env)['cost_map'])
-            np.savez(env/STABILITY_MAP_FILENAME,cost_map=np.ones((100,100,36)),semantic_version='v4')
-            with self.assertRaisesRegex(ValueError,'v5 heading'):
+            np.savez(env/STABILITY_MAP_FILENAME,cost_map=np.ones((100,100,36)),semantic_version='invalid')
+            with self.assertRaisesRegex(ValueError,'heading stability'):
                 load_environment(env)
             np.savez(env/STABILITY_MAP_FILENAME,cost_map=np.ones((100,100,36)),semantic_version=STABILITY_MAP_SEMANTIC_VERSION)
             self.assertTrue(np.all(load_environment(env)['cost_map']==1))

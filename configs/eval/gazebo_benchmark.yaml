@@ -1,6 +1,6 @@
 evidence_label: simulation_preliminary_diagnostic
-runtime: simulation/ros_ws/runtime/gazebo_smoke_20261202
-diagnostics: simulation/diagnostics/gazebo_smoke_20261202
+runtime: simulation/ros_ws/runtime/gazebo_smoke
+diagnostics: simulation/benchmarks/gazebo_smoke
 ros_port: 16880
 gazebo_port: 16881
 costmap_resolution_m: 0.05
@@ -17,16 +17,16 @@ immobility_displacement_m: 0.10
 strict_teb:
   library: /opt/ros/noetic/lib/libteb_local_planner.so
   subscribes_subgrid: false
-  locked_profile: strict_v2
+  locked_profile: strict
   profiles:
-    legacy_loose:
+    loose:
       global_plan_viapoint_sep: -1.0
       weight_viapoint: 3.2
-    strict_v1:
+    standard:
       global_plan_viapoint_sep: 0.5
       weight_viapoint: 15.0
       max_global_plan_lookahead_dist: 2.5
-    strict_v2:
+    strict:
       global_plan_viapoint_sep: 0.5
       weight_viapoint: 40.0
       max_global_plan_lookahead_dist: 2.5
@@ -63,8 +63,8 @@ tasks:
     route_mode: forward_recon
     scan_fraction: 1.0
     obstacles:
-      - ["t15a_1_solid_0", "box", -1.388, 5.084, 0.7, 0.65, 1.15]
-      - ["t15a_1_solid_1", "cylinder", -0.322, 6.721, 0.7, 0.7, 1.27]
+      - ["task_1_solid_0", "box", -1.388, 5.084, 0.7, 0.65, 1.15]
+      - ["task_1_solid_1", "cylinder", -0.322, 6.721, 0.7, 0.7, 1.27]
   - id: 2
     design_candidate: 639
     start: [2.3000000000000007, -0.29999999999999893, -2.659928976034932]
@@ -73,6 +73,6 @@ tasks:
     route_mode: forward_recon
     scan_fraction: 1.0
     obstacles:
-      - ["t15a_2_solid_0", "box", -2.012, -2.554, 0.74, 0.65, 1.15]
-      - ["t15a_2_solid_1", "cylinder", -1.391, -0.74, 0.65, 0.65, 1.27]
-      - ["t15a_2_solid_2", "box", -2.614, -4.618, 0.8, 0.72, 1.39]
+      - ["task_2_solid_0", "box", -2.012, -2.554, 0.74, 0.65, 1.15]
+      - ["task_2_solid_1", "cylinder", -1.391, -0.74, 0.65, 0.65, 1.27]
+      - ["task_2_solid_2", "box", -2.614, -4.618, 0.8, 0.72, 1.39]

@@ -31,7 +31,7 @@ from std_msgs.msg import Float32MultiArray, MultiArrayDimension, MultiArrayLayou
 from tf.transformations import euler_from_quaternion, quaternion_from_matrix, quaternion_from_euler
 
 from simulation.reset_settling import settled_window
-from .controller_profiles import HISTORICAL, controller_parameters, verify_controller
+from .controller_profiles import TEB_REFERENCE, controller_parameters, verify_controller
 from .metrics import CollisionEnvelope, immobile, scout_body, summarize, tilt_degrees
 from .obstacle_spawner import Obstacle, clear_obstacles, spawn_obstacles, verify_obstacles
 from .scene_builder import Grid
@@ -39,7 +39,7 @@ from .smoke_runner import ASSETS, YRF, write_json
 
 
 ROBOT = "my_ugv"
-URDF = HISTORICAL / "frozen_robot.urdf"
+URDF = TEB_REFERENCE / "frozen_robot.urdf"
 
 
 def wait_for(check, seconds, description):
@@ -97,9 +97,10 @@ def reap_children():
 
 def world_launch(run, first_start, first_height):
     launch = ET.Element("launch")
-    world = ET.SubElement(launch, "include", file=str(HISTORICAL / "empty_world_owned.launch"))
+    world = ET.SubElement(launch, "include", file=str(TEB_REFERENCE / "empty_world_owned.launch"))
     for name, value in {"world_name": str(ASSETS / "world/map_my/map_my.world"),
-                        "gui": "false", "physics": "ode", "server_required": "true"}.items():
+                        "gui": "false", "physics": "ode", "server_required": "true",
+                        "no_core_library": str(TEB_REFERENCE / "no_gazebo_core.so")}.items():
         ET.SubElement(world, "arg", name=name, value=value)
     ET.SubElement(launch, "node", pkg="tf", type="static_transform_publisher",
                   name="map_to_odom", args="0 0 0 0 0 0 map odom 50")

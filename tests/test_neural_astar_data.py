@@ -100,8 +100,8 @@ def test_official_runtime_builds_pinned_model():
     assert sum(parameter.numel() for parameter in model.parameters()) == 23_343_786
 
 
-def test_checkpoint_state_accepts_official_and_rejects_untrained_payload():
-    state = {"module.encoder.weight": torch.ones(1)}
+def test_checkpoint_state_requires_best_weights():
+    state = {"encoder.weight": torch.ones(1)}
     assert set(_checkpoint_state({"best_state_dict": state})) == {"encoder.weight"}
     try:
         _checkpoint_state({"epoch": 0})

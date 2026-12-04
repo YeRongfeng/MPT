@@ -23,7 +23,7 @@ def main() -> None:
     parser.add_argument(
         "--output-root",
         type=Path,
-        default=Path("baselines/evaluation_assets/stability_maps_yaw_v5"),
+        default=Path("baselines/evaluation_assets/stability_maps_yaw"),
     )
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()

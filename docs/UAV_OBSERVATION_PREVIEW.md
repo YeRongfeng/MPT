@@ -4,7 +4,7 @@ Run the interactive preview from the repository root:
 
 ```bash
 MPLBACKEND=TkAgg .venv/bin/python visualize_uav_observation.py \
-  --dataset-root data/dataset1 \
+  --dataset-root data/datasets/forest_dev \
   --split val \
   --environment env000000
 ```
@@ -43,7 +43,7 @@ checkpoints trained with the previous ellipse semantics; it should not be
 treated as the physical observation model. The retrained Stage 1 probe is
 stored at `data/stage1_uav_mask_retrained_probe/stage1_best.pth` and records
 `mask_source=uav` together with
-`uav_footprint_observation_circle_obstacles_v1` in its metadata. It is a
+`uav_footprint_observation_circle_obstacles` in its metadata. It is a
 2000-update/one-epoch CPU validation run, so it verifies the new training path
 and checkpoint contract but is not a converged final model.
 

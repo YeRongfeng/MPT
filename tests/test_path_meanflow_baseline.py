@@ -44,7 +44,7 @@ class PathMeanFlowBaselineTests(unittest.TestCase):
         model = _CanonicalModel()
         checkpoint = {
             "stage": "stage2",
-            "canonicalization_semantics": "task_aligned_padded_raster",
+            "canonicalization_semantics": "canonical_midpoint_frame",
         }
         task = SimpleNamespace(
             normals=np.dstack(
@@ -73,7 +73,7 @@ class PathMeanFlowBaselineTests(unittest.TestCase):
         np.testing.assert_allclose(result["path"][-1], task.goal, atol=2e-6)
         self.assertEqual(
             result["canonicalization_semantics"],
-            "task_aligned_padded_raster",
+            "canonical_midpoint_frame",
         )
 
 

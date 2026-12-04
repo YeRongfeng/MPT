@@ -25,6 +25,7 @@ from path_meanflow.physics.auditor import trajectory_validity_metrics
 from path_meanflow.physics.sampling import (
     _interpolate_segment_points, _sample_mask, build_signed_mask_distance_map,
 )
+from path_meanflow.config import DEFAULT_BASELINE_MASK_SEED
 from path_meanflow.config import (  # noqa: E402
     DENSE_TRAJECTORY_POINTS,
     MAP_CONFIG,
@@ -195,7 +196,7 @@ def load_environment(
         with np.load(stability_file) as stability:
             if ("semantic_version" not in stability or
                     str(stability["semantic_version"].item()) != STABILITY_MAP_SEMANTIC_VERSION):
-                raise ValueError(f"{stability_file}: rebuild evaluation field with the v5 heading criterion")
+                raise ValueError(f"{stability_file}: rebuild evaluation field with the heading stability criterion")
             cost_map = np.asarray(stability["cost_map"], dtype=np.float32)
     return {
         "environment": env_dir.name,
@@ -283,7 +284,7 @@ def make_task(
     path_id: int,
     *,
     mask_mode: str = "partial",
-    mask_seed: int = 20260817,
+    mask_seed: int = DEFAULT_BASELINE_MASK_SEED,
     p_mask: float = 1.0,
     stability_map_root: Optional[Path] = None,
     endpoint_poses: Optional[Tuple[np.ndarray, np.ndarray]] = None,
